@@ -26,8 +26,9 @@ use studio_ipc::{EngineCommand, EngineResponse};
 use suspension::{evaluate_suspension, is_on_battery, trim_working_set, SuspensionDecision};
 use telemetry::TelemetryCollector;
 use tray::{
-    TrayIcon, IDM_EXIT, IDM_OPEN_STUDIO, IDM_PROFILE_BALANCED, IDM_PROFILE_ULTRA,
-    IDM_PROFILE_VISUAL, IDM_TOGGLE_PAUSE, IDM_TRIM_MEMORY, WM_TRAY_ICON,
+    TrayIcon, TrayMenuContext, IDM_CLEAR_WALLPAPER, IDM_EXIT, IDM_OPEN_STUDIO,
+    IDM_PROFILE_BALANCED, IDM_PROFILE_ULTRA, IDM_PROFILE_VISUAL, IDM_TOGGLE_PAUSE,
+    IDM_TRIM_MEMORY, WM_TRAY_ICON,
 };
 use video::{VideoStepResult, VideoWallpaperPlayer};
 use web_helper::WebHelperManager;
@@ -40,12 +41,13 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
+use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, ShowWindow,
     TranslateMessage, MSG, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_COMMAND, WM_DISPLAYCHANGE,
-    WM_ERASEBKGND, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN,
-    WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const WM_IPC_REQUEST: u32 = WM_APP + 1;
@@ -85,6 +87,8 @@ struct EngineRuntime {
     session_locked: bool,
     video_grade_dirty: bool,
     video_frames_since_open: u32,
+    video_resume_pos_100ns: i64,
+    video_resume_path: std::path::PathBuf,
     ipc_rx: mpsc::Receiver<IpcEnvelope>,
 }
 
@@ -103,6 +107,7 @@ fn main() {
     }
 
     unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(w!("LivelyDreams.App"));
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         WM_TASKBAR_CREATED.store(
             RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -163,7 +168,7 @@ fn main() {
     let tray = if bench_mode || !config.show_tray_icon {
         None
     } else {
-        Some(TrayIcon::add(msg_hwnd))
+        Some(TrayIcon::add(msg_hwnd, config.app_icon))
     };
     if !bench_mode {
         unsafe {
@@ -187,6 +192,8 @@ fn main() {
         session_locked: false,
         video_grade_dirty: true,
         video_frames_since_open: 0,
+        video_resume_pos_100ns: 0,
+        video_resume_path: std::path::PathBuf::new(),
         ipc_rx,
     };
 
@@ -332,8 +339,10 @@ impl EngineRuntime {
 
     fn sync_tray_visibility(&mut self) {
         if self.config.show_tray_icon {
-            if self.tray.is_none() {
-                self.tray = Some(TrayIcon::add(self.msg_hwnd));
+            if let Some(t) = &mut self.tray {
+                t.update_icon(self.config.app_icon);
+            } else {
+                self.tray = Some(TrayIcon::add(self.msg_hwnd, self.config.app_icon));
             }
         } else {
             self.tray = None;
@@ -408,6 +417,9 @@ impl EngineRuntime {
             None | Some(WallpaperKind::StaticImage) => {
                 // Zero-overhead OS fast path: tear down WebView2, Video, and D3D11 completely.
                 self.web_helper.stop();
+                if let Some(d3d) = &mut self.d3d {
+                    d3d.clear_video_texture();
+                }
                 self.video = None;
                 self.d3d = None;
                 unsafe {
@@ -477,7 +489,29 @@ impl EngineRuntime {
                         let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
                     }
                     if let Some(v) = &mut self.video {
+                        self.video_resume_pos_100ns = v.last_pos_100ns;
+                        self.video_resume_path = v.path.clone();
                         v.pause();
+                    }
+                    // Release Media Foundation reader & DXVA surface pool when explicitly paused
+                    // (frees ~100 MB VRAM/RAM and ~30 MF decode threads immediately!).
+                    if self.config.engine_paused {
+                        let (grade, fit, _) = self.current_grade_and_fit();
+                        let res_cap = self.config.suspension.video_resolution_cap;
+                        if let Some(d3d) = &mut self.d3d {
+                            if d3d.is_decode_overlay_active() {
+                                if let Some(v) = &mut self.video {
+                                    v.freeze_to_swapchain(d3d, res_cap, fit, grade);
+                                }
+                            }
+                            d3d.clear_video_texture();
+                            d3d.trim_gpu();
+                        }
+                        self.video = None;
+                        trim_working_set();
+                    } else if let Some(d3d) = &self.d3d {
+                        d3d.trim_gpu();
+                        trim_working_set();
                     }
                 } else if let Some(w) = &wp {
                     match studio_core::library::resolve_video_wallpaper(&w.source, &w.id) {
@@ -505,12 +539,14 @@ impl EngineRuntime {
                                     }
                                     self.video_grade_dirty = true;
                                 } else {
+                                    if let Some(d3d) = &mut self.d3d {
+                                        d3d.clear_video_texture();
+                                    }
                                     self.video = None;
                                     self.video_frames_since_open = 0;
                                     if let Some(d3d) = &mut self.d3d {
-                                        d3d.clear_video_texture();
                                         let dev = d3d.device().clone();
-                                        self.video = VideoWallpaperPlayer::new(
+                                        let mut player = VideoWallpaperPlayer::new(
                                             &dev,
                                             &video_path,
                                             mute,
@@ -518,6 +554,14 @@ impl EngineRuntime {
                                             hw,
                                         )
                                         .ok();
+                                        if let Some(p) = &mut player {
+                                            if self.video_resume_path == video_path
+                                                && self.video_resume_pos_100ns > 0
+                                            {
+                                                p.seek_100ns(self.video_resume_pos_100ns);
+                                            }
+                                        }
+                                        self.video = player;
                                         self.video_grade_dirty = true;
                                         d3d.trim_gpu();
                                         trim_working_set();
@@ -638,14 +682,14 @@ impl EngineRuntime {
             return;
         }
 
-        let Some(d3d) = &self.d3d else {
-            return;
-        };
         let source = self
             .active_wallpaper()
             .map(|w| w.source.clone())
             .unwrap_or_else(|| "shader:nordic_mist".into());
         let elapsed = self.started_at.elapsed().as_secs_f32() * speed;
+        let Some(d3d) = &mut self.d3d else {
+            return;
+        };
         d3d.render_frame(elapsed, shader_mode_from_source(&source), grade);
         self.telemetry.record_wakeup();
     }
@@ -685,6 +729,8 @@ impl EngineRuntime {
                     }
                     self.web_helper.suspend();
                     if let Some(v) = &mut self.video {
+                        self.video_resume_pos_100ns = v.last_pos_100ns;
+                        self.video_resume_path = v.path.clone();
                         v.pause();
                     }
                     if let Some(d3d) = &self.d3d {
@@ -692,11 +738,30 @@ impl EngineRuntime {
                     }
                     trim_working_set();
                 }
-                // Only release GPU/WebView2 memory if explicitly requested (e.g. Battery PauseAndRelease
-                // or per-app release_memory rule). Normal fullscreen/maximized pauses freeze cleanly in-place!
+                // After 4s of continuous occlusion (desktop fully covered by maximized/fullscreen app),
+                // release the Media Foundation decoder & DXVA surfaces to drop to ~3 MB RAM & ~4 threads!
+                let occluded_long = self
+                    .occluded_since
+                    .map(|t| t.elapsed().as_secs() >= 4)
+                    .unwrap_or(false);
+                if occluded_long && self.video.is_some() {
+                    if let Some(v) = &self.video {
+                        self.video_resume_pos_100ns = v.last_pos_100ns;
+                        self.video_resume_path = v.path.clone();
+                    }
+                    if let Some(d3d) = &mut self.d3d {
+                        d3d.clear_video_texture();
+                        d3d.trim_gpu();
+                    }
+                    self.video = None;
+                    trim_working_set();
+                }
                 if release_memory
                     && (self.d3d.is_some() || self.video.is_some() || self.web_helper.is_running())
                 {
+                    if let Some(d3d) = &mut self.d3d {
+                        d3d.clear_video_texture();
+                    }
                     self.video = None;
                     self.d3d = None;
                     self.web_helper.stop();
@@ -736,7 +801,11 @@ impl EngineRuntime {
             }
         } else if let Some(v) = &self.video {
             if v.is_hardware {
-                "DXVA NV12 + DirectComposition".into()
+                if self.d3d.as_ref().map(|d| d.is_decode_overlay_active()).unwrap_or(false) {
+                    "DXVA MPO Overlay (Zero-Copy)".into()
+                } else {
+                    "DXVA NV12 + DirectComposition".into()
+                }
             } else {
                 "MF NV12 (Software) + DirectComposition".into()
             }
@@ -884,6 +953,9 @@ impl EngineRuntime {
                 self.auto_suspended_reason = None;
                 self.occluded_since = None;
                 self.web_helper.stop();
+                if let Some(d3d) = &mut self.d3d {
+                    d3d.clear_video_texture();
+                }
                 self.video = None;
                 self.d3d = None;
                 unsafe {
@@ -1069,6 +1141,9 @@ impl EngineRuntime {
             }
             EngineCommand::Shutdown => {
                 self.web_helper.stop();
+                if let Some(d3d) = &mut self.d3d {
+                    d3d.clear_video_texture();
+                }
                 self.video = None;
                 self.d3d = None;
                 unsafe { PostQuitMessage(0) };
@@ -1083,6 +1158,12 @@ impl EngineRuntime {
             IDM_TOGGLE_PAUSE => {
                 let next = !self.config.engine_paused;
                 let _ = self.dispatch_command(EngineCommand::SetPaused(next));
+            }
+            IDM_CLEAR_WALLPAPER => {
+                let mon_idx = self.active_monitor_index();
+                let _ = self.dispatch_command(EngineCommand::StopWallpaper {
+                    monitor_index: mon_idx,
+                });
             }
             IDM_PROFILE_ULTRA => {
                 let _ = self.dispatch_command(EngineCommand::SetProfile(
@@ -1263,7 +1344,10 @@ unsafe extern "system" fn engine_msg_wnd_proc(
             LRESULT(0)
         }
         WM_TRAY_ICON => {
-            if lparam.0 as u32 == WM_RBUTTONUP {
+            let ev = lparam.0 as u32;
+            if ev == WM_LBUTTONDBLCLK {
+                launch_studio_exe();
+            } else if ev == WM_RBUTTONUP {
                 RUNTIME.with(|c| {
                     if let Some(rt) = c.borrow_mut().as_mut() {
                         let snap = rt.collect_telemetry();
@@ -1272,13 +1356,27 @@ unsafe extern "system" fn engine_msg_wnd_proc(
                             PerformanceProfile::Balanced => 1,
                             _ => 2,
                         };
+                        let active_wp = rt.active_wallpaper();
+                        let active_name = active_wp
+                            .map(|w| w.name.clone())
+                            .unwrap_or_else(|| "None".into());
+                        let has_live = active_wp
+                            .map(|w| w.kind != WallpaperKind::StaticImage)
+                            .unwrap_or(false);
+                        let ctx = TrayMenuContext {
+                            paused: rt.is_effectively_paused(),
+                            has_live_wp: has_live,
+                            active_wp_name: active_name,
+                            profile_idx: pidx,
+                            ram_mb: snap.private_working_set_mb,
+                            cpu_pct: snap.cpu_percent,
+                            gpu_pct: snap.gpu_percent,
+                            dark_theme: rt.config.dark_theme,
+                            theme_preset: rt.config.theme_preset,
+                            accent_hex: rt.config.accent_hex.clone(),
+                        };
                         if let Some(tray) = &rt.tray {
-                            tray.show_menu(
-                                rt.config.engine_paused,
-                                pidx,
-                                snap.private_working_set_mb,
-                                snap.cpu_percent,
-                            );
+                            tray.show_menu(ctx);
                         }
                     }
                 });

@@ -1,7 +1,6 @@
-use std::collections::HashMap;
 use studio_core::{FitMode, GraphicsBackend, VideoResolutionCap};
-use windows::core::{s, Interface, PCSTR};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::core::{s, IUnknown, Interface, PCSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
     D3D11_SRV_DIMENSION_TEXTURE2D, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
@@ -10,35 +9,31 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
     ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
-    ID3D11Texture2D, ID3D11VertexShader, ID3D11VideoContext, ID3D11VideoDevice,
-    ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView,
-    ID3D11VideoProcessorOutputView, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET,
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DECODER,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER,
+    D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
     D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_WRITE_DISCARD,
     D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_SHADER_RESOURCE_VIEW_DESC,
-    D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_TEX2D_SRV, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
-    D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
-    D3D11_VIDEO_COLOR, D3D11_VIDEO_COLOR_0, D3D11_VIDEO_COLOR_RGBA,
-    D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VIEWPORT,
-    D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
+    D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_TEX2D_SRV, D3D11_TEXTURE2D_DESC,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+    DCompositionCreateDevice, DCompositionCreateSurfaceHandle, IDCompositionDevice,
+    IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12,
     DXGI_FORMAT_P010, DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R8G8_UNORM,
-    DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIDevice1, IDXGIDevice3, IDXGIFactory2, IDXGISwapChain1, DXGI_PRESENT,
+    IDXGIDecodeSwapChain, IDXGIDevice, IDXGIDevice1, IDXGIDevice3, IDXGIFactory2,
+    IDXGIFactoryMedia, IDXGIResource, IDXGISwapChain1, DXGI_DECODE_SWAP_CHAIN_DESC, DXGI_PRESENT,
     DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD,
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
+
+const COMPOSITIONOBJECT_ALL_ACCESS: u32 = 0x0003;
 
 #[derive(Clone, Copy)]
 pub struct ColorGradeParams {
@@ -315,49 +310,45 @@ float4 main(PSIn i) : SV_TARGET {
 }
 "#;
 
-/// Ultra-lightweight D3D11 + DirectComposition + Zero-Copy NV12 wallpaper renderer.
+/// Ultra-lightweight D3D11 + DirectComposition + Zero-Copy DXGI DecodeSwapChain (MPO Overlay)
+/// wallpaper renderer with single-pass NV12 shader fallback when color grading is active.
 pub struct D3dWallpaperRenderer {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
+    factory_media: Option<IDXGIFactoryMedia>,
     swapchain: IDXGISwapChain1,
-    backbuffer: ID3D11Texture2D,
-    _dcomp_device: IDCompositionDevice,
+    dcomp_device: IDCompositionDevice,
     _dcomp_target: IDCompositionTarget,
-    _dcomp_visual: IDCompositionVisual,
+    dcomp_visual: IDCompositionVisual,
     rtv: ID3D11RenderTargetView,
     vs: ID3D11VertexShader,
     ps_shader: ID3D11PixelShader,
     ps_nv12: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     cbuffer: ID3D11Buffer,
+    // Single reusable NV12/P010 texture for color-graded / fallback video (ZERO pinned DXVA views!)
     nv12_tex: Option<ID3D11Texture2D>,
     nv12_y_srv: Option<ID3D11ShaderResourceView>,
     nv12_uv_srv: Option<ID3D11ShaderResourceView>,
     nv12_size: (u32, u32),
     nv12_format: DXGI_FORMAT,
-    nv12_rt_bound: bool,
+    // CPU fallback planes (only used when hardware DXVA is disabled or unavailable)
     cpu_y_tex: Option<ID3D11Texture2D>,
     cpu_uv_tex: Option<ID3D11Texture2D>,
     cpu_y_srv: Option<ID3D11ShaderResourceView>,
     cpu_uv_srv: Option<ID3D11ShaderResourceView>,
     cpu_size: (u32, u32),
     using_cpu_planes: bool,
-    vp_enum: Option<ID3D11VideoProcessorEnumerator>,
-    vp: Option<ID3D11VideoProcessor>,
-    vp_out_view: Option<ID3D11VideoProcessorOutputView>,
-    vp_in_views: HashMap<(usize, u32), ID3D11VideoProcessorInputView>,
-    vp_in_size: (u32, u32),
-    vp_out_size: (u32, u32),
-    vp_in_format: DXGI_FORMAT,
-    vp_failed: bool,
-    // Zero-3D-Shader Direct Swapchain VideoProcessor fast path (bypasses 3D engine completely!)
-    vp_direct_enum: Option<ID3D11VideoProcessorEnumerator>,
-    vp_direct: Option<ID3D11VideoProcessor>,
-    vp_direct_out_view: Option<ID3D11VideoProcessorOutputView>,
-    vp_direct_in_views: HashMap<(usize, u32), ID3D11VideoProcessorInputView>,
-    vp_direct_in_size: (u32, u32),
-    vp_direct_in_format: DXGI_FORMAT,
-    vp_direct_failed: bool,
+    // Zero-Copy DirectComposition Hardware Decode SwapChain (MPO Overlay — 0% 3D & 0% VPE GPU!)
+    decode_sc: Option<IDXGIDecodeSwapChain>,
+    decode_surface: Option<IUnknown>,
+    decode_handle: HANDLE,
+    decode_tex_raw: usize,
+    decode_visual_active: bool,
+    decode_sc_failed: bool,
+    decode_last_src: RECT,
+    decode_last_dst: RECT,
+    decode_last_size: (u32, u32),
     width: u32,
     height: u32,
     pub backend_label: String,
@@ -427,6 +418,7 @@ impl D3dWallpaperRenderer {
             .map_err(|e| format!("GetAdapter failed: {e}"))?;
         let factory2: IDXGIFactory2 = unsafe { adapter.GetParent() }
             .map_err(|e| format!("GetParent IDXGIFactory2 failed: {e}"))?;
+        let factory_media: Option<IDXGIFactoryMedia> = factory2.cast().ok();
 
         let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: width,
@@ -545,11 +537,11 @@ impl D3dWallpaperRenderer {
         Ok(Self {
             device,
             context,
+            factory_media,
             swapchain,
-            backbuffer,
-            _dcomp_device: dcomp_device,
+            dcomp_device,
             _dcomp_target: dcomp_target,
-            _dcomp_visual: dcomp_visual,
+            dcomp_visual,
             rtv,
             vs: vs.unwrap(),
             ps_shader: ps_shader.unwrap(),
@@ -561,28 +553,21 @@ impl D3dWallpaperRenderer {
             nv12_uv_srv: None,
             nv12_size: (0, 0),
             nv12_format: DXGI_FORMAT_UNKNOWN,
-            nv12_rt_bound: false,
             cpu_y_tex: None,
             cpu_uv_tex: None,
             cpu_y_srv: None,
             cpu_uv_srv: None,
             cpu_size: (0, 0),
             using_cpu_planes: false,
-            vp_enum: None,
-            vp: None,
-            vp_out_view: None,
-            vp_in_views: HashMap::new(),
-            vp_in_size: (0, 0),
-            vp_out_size: (0, 0),
-            vp_in_format: DXGI_FORMAT_UNKNOWN,
-            vp_failed: false,
-            vp_direct_enum: None,
-            vp_direct: None,
-            vp_direct_out_view: None,
-            vp_direct_in_views: HashMap::new(),
-            vp_direct_in_size: (0, 0),
-            vp_direct_in_format: DXGI_FORMAT_UNKNOWN,
-            vp_direct_failed: false,
+            decode_sc: None,
+            decode_surface: None,
+            decode_handle: HANDLE::default(),
+            decode_tex_raw: 0,
+            decode_visual_active: false,
+            decode_sc_failed: false,
+            decode_last_src: RECT::default(),
+            decode_last_dst: RECT::default(),
+            decode_last_size: (0, 0),
             width,
             height,
             backend_label,
@@ -597,6 +582,10 @@ impl D3dWallpaperRenderer {
         (self.width, self.height)
     }
 
+    pub fn is_decode_overlay_active(&self) -> bool {
+        self.decode_visual_active
+    }
+
     /// Asks the DXGI graphics driver to trim all cached VRAM & system commit pages immediately.
     pub fn trim_gpu(&self) {
         if let Ok(dxgi3) = self.device.cast::<IDXGIDevice3>() {
@@ -606,26 +595,36 @@ impl D3dWallpaperRenderer {
         }
     }
 
+    fn detach_decode_swapchain(&mut self) {
+        if self.decode_visual_active {
+            unsafe {
+                let _ = self.dcomp_visual.SetContent(&self.swapchain);
+                let _ = self.dcomp_device.Commit();
+            }
+            self.decode_visual_active = false;
+        }
+        self.decode_sc = None;
+        self.decode_surface = None;
+        self.decode_tex_raw = 0;
+        self.decode_last_src = RECT::default();
+        self.decode_last_dst = RECT::default();
+        self.decode_last_size = (0, 0);
+        if !self.decode_handle.is_invalid() && !self.decode_handle.0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.decode_handle);
+            }
+            self.decode_handle = HANDLE::default();
+        }
+    }
+
     pub fn clear_video_texture(&mut self) {
-        self.vp_in_views.clear();
-        self.vp_out_view = None;
-        self.vp = None;
-        self.vp_enum = None;
-        self.vp_in_size = (0, 0);
-        self.vp_out_size = (0, 0);
-        self.vp_in_format = DXGI_FORMAT_UNKNOWN;
-        self.vp_direct_in_views.clear();
-        self.vp_direct_out_view = None;
-        self.vp_direct = None;
-        self.vp_direct_enum = None;
-        self.vp_direct_in_size = (0, 0);
-        self.vp_direct_in_format = DXGI_FORMAT_UNKNOWN;
+        self.detach_decode_swapchain();
+        self.decode_sc_failed = false;
         self.nv12_y_srv = None;
         self.nv12_uv_srv = None;
         self.nv12_tex = None;
         self.nv12_size = (0, 0);
         self.nv12_format = DXGI_FORMAT_UNKNOWN;
-        self.nv12_rt_bound = false;
         self.cpu_y_srv = None;
         self.cpu_uv_srv = None;
         self.cpu_y_tex = None;
@@ -640,7 +639,6 @@ impl D3dWallpaperRenderer {
         tex_w: u32,
         tex_h: u32,
         format: DXGI_FORMAT,
-        render_target: bool,
     ) -> bool {
         let tw = (tex_w.max(2) + 1) & !1;
         let th = (tex_h.max(2) + 1) & !1;
@@ -648,17 +646,16 @@ impl D3dWallpaperRenderer {
         if self.nv12_tex.is_some()
             && self.nv12_size == (tw, th)
             && self.nv12_format == format
-            && self.nv12_rt_bound == render_target
         {
             return true;
         }
 
-        self.clear_video_texture();
-        let bind_flags = if render_target {
-            (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32
-        } else {
-            D3D11_BIND_SHADER_RESOURCE.0 as u32
-        };
+        self.nv12_y_srv = None;
+        self.nv12_uv_srv = None;
+        self.nv12_tex = None;
+        self.nv12_size = (0, 0);
+        self.nv12_format = DXGI_FORMAT_UNKNOWN;
+
         let desc = D3D11_TEXTURE2D_DESC {
             Width: tw,
             Height: th,
@@ -670,7 +667,7 @@ impl D3dWallpaperRenderer {
                 Quality: 0,
             },
             Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: bind_flags,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
             ..Default::default()
         };
 
@@ -727,7 +724,6 @@ impl D3dWallpaperRenderer {
             self.nv12_uv_srv = uv_srv;
             self.nv12_size = (tw, th);
             self.nv12_format = format;
-            self.nv12_rt_bound = render_target;
             true
         }
     }
@@ -749,184 +745,10 @@ impl D3dWallpaperRenderer {
         (dw, dh)
     }
 
-    /// Uses D3D11 Video Processor fixed-function hardware scaler to downscale 4K NV12 -> 1080p/720p
-    /// on the video engine, cutting 3D shader pixel bandwidth and iGPU utilization dramatically.
-    fn try_video_processor_downscale(
-        &mut self,
-        src_tex: &ID3D11Texture2D,
-        subresource_idx: u32,
-        src_format: DXGI_FORMAT,
-        src_w: u32,
-        src_h: u32,
-        active_w: u32,
-        active_h: u32,
-        dst_w: u32,
-        dst_h: u32,
-    ) -> bool {
-        if self.vp_failed {
-            return false;
-        }
-        let Ok(vdev) = self.device.cast::<ID3D11VideoDevice>() else {
-            self.vp_failed = true;
-            return false;
-        };
-        let Ok(vctx) = self.context.cast::<ID3D11VideoContext>() else {
-            self.vp_failed = true;
-            return false;
-        };
-
-        if !self.ensure_nv12_surface(dst_w, dst_h, DXGI_FORMAT_NV12, true) {
-            self.vp_failed = true;
-            return false;
-        }
-        let Some(dst_tex) = self.nv12_tex.clone() else {
-            return false;
-        };
-
-        unsafe {
-            if self.vp.is_none()
-                || self.vp_out_view.is_none()
-                || self.vp_in_size != (src_w, src_h)
-                || self.vp_out_size != (dst_w, dst_h)
-                || self.vp_in_format != src_format
-            {
-                self.vp_in_views.clear();
-                self.vp_out_view = None;
-                self.vp = None;
-                self.vp_enum = None;
-
-                let cdesc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
-                    InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-                    InputFrameRate: DXGI_RATIONAL {
-                        Numerator: 30,
-                        Denominator: 1,
-                    },
-                    InputWidth: src_w,
-                    InputHeight: src_h,
-                    OutputFrameRate: DXGI_RATIONAL {
-                        Numerator: 30,
-                        Denominator: 1,
-                    },
-                    OutputWidth: dst_w,
-                    OutputHeight: dst_h,
-                    Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
-                };
-                let Ok(vpe) = vdev.CreateVideoProcessorEnumerator(&cdesc) else {
-                    self.vp_failed = true;
-                    return false;
-                };
-                let Ok(vp) = vdev.CreateVideoProcessor(&vpe, 0) else {
-                    self.vp_failed = true;
-                    return false;
-                };
-                let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                    ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                    Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                        Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                    },
-                };
-                let mut out_view: Option<ID3D11VideoProcessorOutputView> = None;
-                if vdev
-                    .CreateVideoProcessorOutputView(&dst_tex, &vpe, &out_desc, Some(&mut out_view))
-                    .is_err()
-                    || out_view.is_none()
-                {
-                    self.vp_failed = true;
-                    return false;
-                }
-                self.vp_enum = Some(vpe);
-                self.vp = Some(vp);
-                self.vp_out_view = out_view;
-                self.vp_in_size = (src_w, src_h);
-                self.vp_out_size = (dst_w, dst_h);
-                self.vp_in_format = src_format;
-            }
-
-            let (Some(vpe), Some(vp), Some(out_view)) = (&self.vp_enum, &self.vp, &self.vp_out_view)
-            else {
-                return false;
-            };
-
-            let cache_key = (src_tex.as_raw() as usize, subresource_idx);
-            let in_view = if let Some(cached) = self.vp_in_views.get(&cache_key) {
-                cached.clone()
-            } else {
-                if self.vp_in_views.len() >= 24 {
-                    self.vp_in_views.clear();
-                }
-                let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                    FourCC: 0,
-                    ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                    Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                        Texture2D: D3D11_TEX2D_VPIV {
-                            MipSlice: 0,
-                            ArraySlice: subresource_idx,
-                        },
-                    },
-                };
-                let mut created_view: Option<ID3D11VideoProcessorInputView> = None;
-                if vdev
-                    .CreateVideoProcessorInputView(src_tex, vpe, &in_desc, Some(&mut created_view))
-                    .is_err()
-                {
-                    self.vp_failed = true;
-                    return false;
-                }
-                let Some(v) = created_view else {
-                    self.vp_failed = true;
-                    return false;
-                };
-                self.vp_in_views.insert(cache_key, v.clone());
-                v
-            };
-
-            let src_rect = RECT {
-                left: 0,
-                top: 0,
-                right: active_w.min(src_w) as i32,
-                bottom: active_h.min(src_h) as i32,
-            };
-            let dst_rect = RECT {
-                left: 0,
-                top: 0,
-                right: dst_w as i32,
-                bottom: dst_h as i32,
-            };
-            vctx.VideoProcessorSetStreamSourceRect(vp, 0, true, Some(&src_rect));
-            vctx.VideoProcessorSetStreamDestRect(vp, 0, true, Some(&dst_rect));
-            vctx.VideoProcessorSetOutputTargetRect(vp, true, Some(&dst_rect));
-
-            let stream = D3D11_VIDEO_PROCESSOR_STREAM {
-                Enable: true.into(),
-                OutputIndex: 0,
-                InputFrameOrField: 0,
-                PastFrames: 0,
-                FutureFrames: 0,
-                ppPastSurfaces: std::ptr::null_mut(),
-                pInputSurface: std::mem::ManuallyDrop::new(Some(in_view)),
-                ppFutureSurfaces: std::ptr::null_mut(),
-                ppPastSurfacesRight: std::ptr::null_mut(),
-                pInputSurfaceRight: std::mem::ManuallyDrop::new(None),
-                ppFutureSurfacesRight: std::ptr::null_mut(),
-            };
-            let mut streams = [stream];
-            let hr = vctx.VideoProcessorBlt(vp, out_view, 0, &streams);
-            // Explicitly release ManuallyDrop COM references!
-            std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
-            std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurfaceRight);
-
-            if hr.is_err() {
-                self.vp_failed = true;
-                return false;
-            }
-            true
-        }
-    }
-
-    /// Zero-3D-Shader Direct Hardware VideoProcessorBlt straight from DXVA NV12/P010 to the
-    /// BGRA swapchain backbuffer. Completely bypasses the 3D shader engine and intermediate NV12
-    /// copies when no color grading is active (cuts video 3D GPU load to near 0%!).
-    pub fn try_present_dxva_direct(
+    /// Zero-Copy DirectComposition Hardware Decode SwapChain (MPO Overlay):
+    /// Hands the DXVA NV12/P010 decoder texture array slice straight to DWM / hardware display
+    /// plane with ZERO VideoProcessorBlt, ZERO 3D pixel shaders, and ZERO extra VRAM copies!
+    pub fn try_present_decode_swapchain(
         &mut self,
         src_tex: &ID3D11Texture2D,
         subresource_idx: u32,
@@ -934,194 +756,135 @@ impl D3dWallpaperRenderer {
         active_h: u32,
         fit: FitMode,
     ) -> bool {
-        if self.vp_direct_failed {
+        if self.decode_sc_failed {
             return false;
         }
+        let Some(factory_media) = self.factory_media.clone() else {
+            self.decode_sc_failed = true;
+            return false;
+        };
+
         let mut sdesc = D3D11_TEXTURE2D_DESC::default();
         unsafe {
             src_tex.GetDesc(&mut sdesc);
         }
-        let is_supported =
-            sdesc.Format == DXGI_FORMAT_NV12 || sdesc.Format == DXGI_FORMAT_P010;
-        if !is_supported || sdesc.Width < 2 || sdesc.Height < 2 {
+        let is_yuv = sdesc.Format == DXGI_FORMAT_NV12 || sdesc.Format == DXGI_FORMAT_P010;
+        let is_decoder_array =
+            sdesc.ArraySize > 1 && (sdesc.BindFlags & D3D11_BIND_DECODER.0 as u32) != 0;
+        if !is_yuv || !is_decoder_array || sdesc.Width < 2 || sdesc.Height < 2 {
             return false;
         }
-        let Ok(vdev) = self.device.cast::<ID3D11VideoDevice>() else {
-            self.vp_direct_failed = true;
-            return false;
-        };
-        let Ok(vctx) = self.context.cast::<ID3D11VideoContext>() else {
-            self.vp_direct_failed = true;
-            return false;
-        };
 
-        let src_w = sdesc.Width;
-        let src_h = sdesc.Height;
-        let aw = active_w.min(src_w).max(2);
-        let ah = active_h.min(src_h).max(2);
-
+        let tex_raw = src_tex.as_raw() as usize;
         unsafe {
-            if self.vp_direct.is_none()
-                || self.vp_direct_out_view.is_none()
-                || self.vp_direct_in_size != (src_w, src_h)
-                || self.vp_direct_in_format != sdesc.Format
-            {
-                self.vp_direct_in_views.clear();
-                self.vp_direct_out_view = None;
-                self.vp_direct = None;
-                self.vp_direct_enum = None;
+            if self.decode_sc.is_none() || self.decode_tex_raw != tex_raw {
+                self.detach_decode_swapchain();
 
-                let cdesc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
-                    InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-                    InputFrameRate: DXGI_RATIONAL {
-                        Numerator: 30,
-                        Denominator: 1,
-                    },
-                    InputWidth: src_w,
-                    InputHeight: src_h,
-                    OutputFrameRate: DXGI_RATIONAL {
-                        Numerator: 30,
-                        Denominator: 1,
-                    },
-                    OutputWidth: self.width,
-                    OutputHeight: self.height,
-                    Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
-                };
-                let Ok(vpe) = vdev.CreateVideoProcessorEnumerator(&cdesc) else {
-                    self.vp_direct_failed = true;
+                let Ok(dxgi_res) = src_tex.cast::<IDXGIResource>() else {
+                    self.decode_sc_failed = true;
                     return false;
                 };
-                let Ok(vp) = vdev.CreateVideoProcessor(&vpe, 0) else {
-                    self.vp_direct_failed = true;
+                let Ok(handle) = DCompositionCreateSurfaceHandle(COMPOSITIONOBJECT_ALL_ACCESS, None)
+                else {
+                    self.decode_sc_failed = true;
                     return false;
                 };
-                let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                    ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                    Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                        Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                    },
+                let desc = DXGI_DECODE_SWAP_CHAIN_DESC { Flags: 0 };
+                let sc_res = factory_media.CreateDecodeSwapChainForCompositionSurfaceHandle(
+                    &self.device,
+                    handle,
+                    &desc,
+                    &dxgi_res,
+                    None,
+                );
+                let Ok(decode_sc) = sc_res else {
+                    let _ = CloseHandle(handle);
+                    self.decode_sc_failed = true;
+                    return false;
                 };
-                let mut out_view: Option<ID3D11VideoProcessorOutputView> = None;
-                if vdev
-                    .CreateVideoProcessorOutputView(
-                        &self.backbuffer,
-                        &vpe,
-                        &out_desc,
-                        Some(&mut out_view),
-                    )
-                    .is_err()
-                    || out_view.is_none()
+                let Ok(surf) = self.dcomp_device.CreateSurfaceFromHandle(handle) else {
+                    let _ = CloseHandle(handle);
+                    self.decode_sc_failed = true;
+                    return false;
+                };
+                if self.dcomp_visual.SetContent(&surf).is_err()
+                    || self.dcomp_device.Commit().is_err()
                 {
-                    self.vp_direct_failed = true;
+                    let _ = CloseHandle(handle);
+                    self.decode_sc_failed = true;
                     return false;
                 }
-                let bg = D3D11_VIDEO_COLOR {
-                    Anonymous: D3D11_VIDEO_COLOR_0 {
-                        RGBA: D3D11_VIDEO_COLOR_RGBA {
-                            R: 0.025,
-                            G: 0.032,
-                            B: 0.045,
-                            A: 1.0,
-                        },
-                    },
-                };
-                vctx.VideoProcessorSetOutputBackgroundColor(&vp, false, &bg);
-                self.vp_direct_enum = Some(vpe);
-                self.vp_direct = Some(vp);
-                self.vp_direct_out_view = out_view;
-                self.vp_direct_in_size = (src_w, src_h);
-                self.vp_direct_in_format = sdesc.Format;
+
+                self.decode_sc = Some(decode_sc);
+                self.decode_surface = Some(surf);
+                self.decode_handle = handle;
+                self.decode_tex_raw = tex_raw;
+                self.decode_visual_active = true;
+                self.decode_last_src = RECT::default();
+                self.decode_last_dst = RECT::default();
+                self.decode_last_size = (0, 0);
+                self.backend_label = "DXVA MPO Overlay".into();
+            } else if !self.decode_visual_active {
+                if let Some(surf) = &self.decode_surface {
+                    let _ = self.dcomp_visual.SetContent(surf);
+                    let _ = self.dcomp_device.Commit();
+                    self.decode_visual_active = true;
+                }
             }
 
-            let (Some(vpe), Some(vp), Some(out_view)) = (
-                &self.vp_direct_enum,
-                &self.vp_direct,
-                &self.vp_direct_out_view,
-            ) else {
+            let Some(decode_sc) = &self.decode_sc else {
                 return false;
             };
 
-            let cache_key = (src_tex.as_raw() as usize, subresource_idx);
-            let in_view = if let Some(cached) = self.vp_direct_in_views.get(&cache_key) {
-                cached.clone()
-            } else {
-                if self.vp_direct_in_views.len() >= 24 {
-                    self.vp_direct_in_views.clear();
-                }
-                let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                    FourCC: 0,
-                    ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                    Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                        Texture2D: D3D11_TEX2D_VPIV {
-                            MipSlice: 0,
-                            ArraySlice: subresource_idx,
-                        },
-                    },
-                };
-                let mut created_view: Option<ID3D11VideoProcessorInputView> = None;
-                if vdev
-                    .CreateVideoProcessorInputView(src_tex, vpe, &in_desc, Some(&mut created_view))
-                    .is_err()
-                {
-                    self.vp_direct_failed = true;
-                    return false;
-                }
-                let Some(v) = created_view else {
-                    self.vp_direct_failed = true;
-                    return false;
-                };
-                self.vp_direct_in_views.insert(cache_key, v.clone());
-                v
-            };
-
+            let aw = active_w.min(sdesc.Width).max(2);
+            let ah = active_h.min(sdesc.Height).max(2);
             let (src_rect, dst_rect) = compute_fit_rects(aw, ah, self.width, self.height, fit);
-            let target_rect = RECT {
-                left: 0,
-                top: 0,
-                right: self.width as i32,
-                bottom: self.height as i32,
-            };
-            vctx.VideoProcessorSetStreamSourceRect(vp, 0, true, Some(&src_rect));
-            vctx.VideoProcessorSetStreamDestRect(vp, 0, true, Some(&dst_rect));
-            vctx.VideoProcessorSetOutputTargetRect(vp, true, Some(&target_rect));
+            if src_rect != self.decode_last_src {
+                if decode_sc.SetSourceRect(&src_rect).is_err() {
+                    self.detach_decode_swapchain();
+                    self.decode_sc_failed = true;
+                    return false;
+                }
+                self.decode_last_src = src_rect;
+            }
+            if dst_rect != self.decode_last_dst {
+                if decode_sc.SetTargetRect(&dst_rect).is_err() {
+                    self.detach_decode_swapchain();
+                    self.decode_sc_failed = true;
+                    return false;
+                }
+                self.decode_last_dst = dst_rect;
+            }
+            let out_w = (dst_rect.right - dst_rect.left).max(2) as u32;
+            let out_h = (dst_rect.bottom - dst_rect.top).max(2) as u32;
+            if (out_w, out_h) != self.decode_last_size {
+                if decode_sc.SetDestSize(out_w, out_h).is_err() {
+                    self.detach_decode_swapchain();
+                    self.decode_sc_failed = true;
+                    return false;
+                }
+                self.decode_last_size = (out_w, out_h);
+            }
 
-            let stream = D3D11_VIDEO_PROCESSOR_STREAM {
-                Enable: true.into(),
-                OutputIndex: 0,
-                InputFrameOrField: 0,
-                PastFrames: 0,
-                FutureFrames: 0,
-                ppPastSurfaces: std::ptr::null_mut(),
-                pInputSurface: std::mem::ManuallyDrop::new(Some(in_view)),
-                ppFutureSurfaces: std::ptr::null_mut(),
-                ppPastSurfacesRight: std::ptr::null_mut(),
-                pInputSurfaceRight: std::mem::ManuallyDrop::new(None),
-                ppFutureSurfacesRight: std::ptr::null_mut(),
-            };
-            let mut streams = [stream];
-            let hr = vctx.VideoProcessorBlt(vp, out_view, 0, &streams);
-            std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
-            std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurfaceRight);
-
-            if hr.is_err() {
-                self.vp_direct_failed = true;
+            if decode_sc.PresentBuffer(subresource_idx, 0, DXGI_PRESENT(0)).is_err() {
+                self.detach_decode_swapchain();
+                self.decode_sc_failed = true;
                 return false;
             }
-            let _ = self.swapchain.Present(0, DXGI_PRESENT(0));
             true
         }
     }
 
-    /// Zero-CPU GPU-to-GPU upload of a decoded DXVA NV12 or 10-bit P010 subresource slice.
-    /// Automatically uses D3D11 fixed-function hardware downscaling/conversion when 4K or P010.
-    /// Returns `Some((effective_active_w, effective_active_h))` on success.
+    /// Zero-CPU single-DMA GPU-to-GPU upload of a decoded DXVA NV12/P010 slice into one reusable
+    /// shader texture (ZERO VideoProcessorBlt, ZERO pinned COM views — used for color-graded video
+    /// or when hardware DecodeSwapChain isn't available).
     pub fn upload_dxva_nv12(
         &mut self,
         src_tex: &ID3D11Texture2D,
         subresource_idx: u32,
         active_w: u32,
         active_h: u32,
-        cap: VideoResolutionCap,
+        _cap: VideoResolutionCap,
     ) -> Option<(u32, u32)> {
         let mut sdesc = D3D11_TEXTURE2D_DESC::default();
         unsafe {
@@ -1135,25 +898,8 @@ impl D3dWallpaperRenderer {
 
         let eff_in_w = active_w.min(sdesc.Width).max(2);
         let eff_in_h = active_h.min(sdesc.Height).max(2);
-        let (dst_w, dst_h) = self.compute_capped_size(eff_in_w, eff_in_h, cap);
 
-        if (dst_w < eff_in_w || dst_h < eff_in_h || sdesc.Format == DXGI_FORMAT_P010)
-            && self.try_video_processor_downscale(
-                src_tex,
-                subresource_idx,
-                sdesc.Format,
-                sdesc.Width,
-                sdesc.Height,
-                eff_in_w,
-                eff_in_h,
-                dst_w,
-                dst_h,
-            )
-        {
-            return Some((dst_w, dst_h));
-        }
-
-        if !self.ensure_nv12_surface(sdesc.Width, sdesc.Height, sdesc.Format, false) {
+        if !self.ensure_nv12_surface(sdesc.Width, sdesc.Height, sdesc.Format) {
             return None;
         }
         if let Some(dst) = &self.nv12_tex {
@@ -1332,12 +1078,19 @@ impl D3dWallpaperRenderer {
     }
 
     pub fn render_nv12_frame(
-        &self,
+        &mut self,
         active_w: u32,
         active_h: u32,
         fit: FitMode,
         grade: ColorGradeParams,
     ) {
+        if self.decode_visual_active {
+            unsafe {
+                let _ = self.dcomp_visual.SetContent(&self.swapchain);
+                let _ = self.dcomp_device.Commit();
+            }
+            self.decode_visual_active = false;
+        }
         let (y_srv, uv_srv, tw, th, uv_x, uv_y) = if self.using_cpu_planes {
             let (Some(y), Some(uv)) = (&self.cpu_y_srv, &self.cpu_uv_srv) else {
                 return;
@@ -1381,7 +1134,14 @@ impl D3dWallpaperRenderer {
         self.draw_fullscreen(&self.ps_nv12, Some((y_srv, uv_srv)), &params);
     }
 
-    pub fn render_frame(&self, time_sec: f32, shader_mode: u32, grade: ColorGradeParams) {
+    pub fn render_frame(&mut self, time_sec: f32, shader_mode: u32, grade: ColorGradeParams) {
+        if self.decode_visual_active {
+            unsafe {
+                let _ = self.dcomp_visual.SetContent(&self.swapchain);
+                let _ = self.dcomp_device.Commit();
+            }
+            self.decode_visual_active = false;
+        }
         let params = ShaderParams {
             time: time_sec,
             dim: grade.dim,
@@ -1455,6 +1215,12 @@ impl D3dWallpaperRenderer {
                 self.context.PSSetShaderResources(0, Some(&[None, None]));
             }
         }
+    }
+}
+
+impl Drop for D3dWallpaperRenderer {
+    fn drop(&mut self) {
+        self.detach_decode_swapchain();
     }
 }
 

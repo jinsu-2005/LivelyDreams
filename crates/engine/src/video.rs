@@ -7,8 +7,8 @@ use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaType, IMFSourceReader,
     MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateSourceReaderFromURL,
     MFShutdown, MFStartup, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoFormat_P010,
-    MFMediaType_Video, MFSTARTUP_NOSOCKET, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MFMediaType_Video, MFSTARTUP_NOSOCKET, MF_LOW_LATENCY, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
     MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
     MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_D3D_MANAGER,
     MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
@@ -43,6 +43,7 @@ pub struct VideoWallpaperPlayer {
     pub has_first_frame: bool,
     pub is_hardware: bool,
     pub is_p010: bool,
+    pub last_pos_100ns: i64,
     last_frame_time: std::time::Instant,
     accum_sec: f32,
 }
@@ -81,6 +82,9 @@ unsafe fn open_configured_reader(
         None
     };
     let _ = attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 0);
+    // Keep Media Foundation's internal DXVA decode queue bounded to minimal reference frames
+    // so 4K streams don't hoard 120+ MB of lookahead surfaces or spawn excess worker threads.
+    let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
 
     let reader = MFCreateSourceReaderFromURL(PCWSTR(path_wide.as_ptr()), &attrs)
         .map_err(|e| format!("MFCreateSourceReaderFromURL failed: {e}"))?;
@@ -242,9 +246,71 @@ impl VideoWallpaperPlayer {
                 has_first_frame: false,
                 is_hardware: is_hw,
                 is_p010,
+                last_pos_100ns: 0,
                 last_frame_time: std::time::Instant::now(),
                 accum_sec: 0.0,
             })
+        }
+    }
+
+    pub fn seek_100ns(&mut self, pos_100ns: i64) {
+        if pos_100ns > 0 {
+            unsafe {
+                let pv = PROPVARIANT::from(pos_100ns);
+                let _ = self.reader.SetCurrentPosition(&GUID::zeroed(), &pv);
+            }
+            self.last_pos_100ns = pos_100ns;
+        }
+    }
+
+    /// Reads one frame onto the BGRA swapchain via the NV12 shader so manual pause keeps a
+    /// sharp frozen desktop frame even after dropping `IMFSourceReader` & releasing ~100 MB VRAM.
+    pub fn freeze_to_swapchain(
+        &mut self,
+        d3d: &mut D3dWallpaperRenderer,
+        res_cap: VideoResolutionCap,
+        fit: FitMode,
+        grade: ColorGradeParams,
+    ) {
+        unsafe {
+            let mut flags = 0u32;
+            let mut sample = None;
+            if self
+                .reader
+                .ReadSample(
+                    MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                    0,
+                    None,
+                    Some(&mut flags),
+                    None,
+                    Some(&mut sample),
+                )
+                .is_err()
+            {
+                return;
+            }
+            let Some(sample) = sample else { return };
+            let Ok(buf) = sample.GetBufferByIndex(0) else { return };
+            if let Ok(dxgi_buf) = buf.cast::<IMFDXGIBuffer>() {
+                let mut raw_tex: *mut core::ffi::c_void = std::ptr::null_mut();
+                if dxgi_buf
+                    .GetResource(&ID3D11Texture2D::IID, &mut raw_tex)
+                    .is_ok()
+                    && !raw_tex.is_null()
+                {
+                    let tex = ID3D11Texture2D::from_raw(raw_tex);
+                    let sub_idx = dxgi_buf.GetSubresourceIndex().unwrap_or(0);
+                    if let Some((sw, sh)) = d3d.upload_dxva_nv12(
+                        &tex,
+                        sub_idx,
+                        self.active_width,
+                        self.active_height,
+                        res_cap,
+                    ) {
+                        d3d.render_nv12_frame(sw, sh, fit, grade);
+                    }
+                }
+            }
         }
     }
 
@@ -305,9 +371,13 @@ impl VideoWallpaperPlayer {
             if self.accum_sec < frame_interval {
                 return VideoStepResult::Skipped;
             }
-            let elapsed_frames = (self.accum_sec * effective_src_fps).floor() as u32;
-            frames_to_advance = elapsed_frames.clamp(1, 3);
-            self.accum_sec = (self.accum_sec - frame_interval).min(frame_interval);
+            // Never burst-decode multiple 4K frames on timer jitter when source FPS matches cap!
+            frames_to_advance = if effective_src_fps <= present_fps * 1.15 {
+                1
+            } else {
+                ((effective_src_fps / present_fps).round() as u32).clamp(1, 2)
+            };
+            self.accum_sec = (self.accum_sec - frame_interval).min(frame_interval * 0.5);
         }
 
         unsafe {
@@ -317,13 +387,14 @@ impl VideoWallpaperPlayer {
 
             for _ in 0..max_reads {
                 let mut flags = 0u32;
+                let mut ts_100ns = 0i64;
                 let mut sample = None;
                 let hr = self.reader.ReadSample(
                     MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
                     0,
                     None,
                     Some(&mut flags),
-                    None,
+                    Some(&mut ts_100ns),
                     Some(&mut sample),
                 );
                 if hr.is_err() {
@@ -344,10 +415,14 @@ impl VideoWallpaperPlayer {
                 if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                     let zero = PROPVARIANT::from(0i64);
                     let _ = self.reader.SetCurrentPosition(&GUID::zeroed(), &zero);
+                    self.last_pos_100ns = 0;
                     continue;
                 }
 
                 if let Some(s) = sample {
+                    if ts_100ns > 0 {
+                        self.last_pos_100ns = ts_100ns;
+                    }
                     latest_sample = Some(s);
                     decoded_count += 1;
                     if decoded_count >= frames_to_advance {
@@ -364,8 +439,8 @@ impl VideoWallpaperPlayer {
                 return VideoStepResult::Skipped;
             };
 
-            // Fastest path: 100% GPU fixed-function VideoProcessorBlt directly to BGRA swapchain!
-            // Zero 3D shader pass, zero intermediate NV12 copy when color grading is neutral!
+            // Fastest path: Zero-Copy DirectComposition Hardware DecodeSwapChain (MPO Overlay)!
+            // Zero VideoProcessorBlt, zero 3D pixel shader, zero extra VRAM copy!
             if let Ok(dxgi_buf) = buf.cast::<IMFDXGIBuffer>() {
                 let mut raw_tex: *mut core::ffi::c_void = std::ptr::null_mut();
                 if dxgi_buf
@@ -376,7 +451,7 @@ impl VideoWallpaperPlayer {
                     let tex = ID3D11Texture2D::from_raw(raw_tex);
                     let sub_idx = dxgi_buf.GetSubresourceIndex().unwrap_or(0);
                     if grade.is_neutral()
-                        && d3d.try_present_dxva_direct(
+                        && d3d.try_present_decode_swapchain(
                             &tex,
                             sub_idx,
                             self.active_width,
