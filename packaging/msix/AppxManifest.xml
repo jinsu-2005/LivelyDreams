@@ -20,9 +20,9 @@
 
   <Properties>
     <DisplayName>LivelyDreams</DisplayName>
-    <PublisherDisplayName>LivelyDreams</PublisherDisplayName>
+    <PublisherDisplayName>Jinsu J</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
-    <Description>Ultra-lightweight native Windows 11/10 live wallpaper engine built in Rust with Direct3D 11, DXVA hardware video decoding, and isolated WebView2 support.</Description>
+    <Description>Ultra-lightweight open-source Windows 11/10 live wallpaper engine built in Rust with zero-copy DXVA MPO overlays, DirectComposition, WebView2 interactive wallpapers, and Windows 11 Fluent theming.</Description>
   </Properties>
 
   <Dependencies>
@@ -55,7 +55,7 @@
             <uap:ShowOn Tile="square310x310Logo" />
           </uap:ShowNameOnTiles>
         </uap:DefaultTile>
-        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#0C101A" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#1C1C1C" />
       </uap:VisualElements>
 
       <Extensions>

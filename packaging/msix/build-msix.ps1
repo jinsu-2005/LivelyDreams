@@ -105,6 +105,15 @@ foreach ($bin in $RequiredBins) {
 
 Copy-Item -Path (Join-Path $ScriptDir "Assets\*") -Destination (Join-Path $StageDir "Assets") -Recurse -Force
 
+$BundledSrc = Join-Path $RepoRoot "assets\bundled-wallpapers"
+if (Test-Path $BundledSrc) {
+    Copy-Item -Path $BundledSrc -Destination (Join-Path $StageDir "bundled-wallpapers") -Recurse -Force
+}
+$LicenseSrc = Join-Path $RepoRoot "LICENSE"
+if (Test-Path $LicenseSrc) {
+    Copy-Item -Path $LicenseSrc -Destination (Join-Path $StageDir "LICENSE") -Force
+}
+
 # Copy and patch AppxManifest.xml
 [xml]$manifest = Get-Content (Join-Path $ScriptDir "AppxManifest.xml") -Raw
 $manifest.Package.Identity.Version = $Version

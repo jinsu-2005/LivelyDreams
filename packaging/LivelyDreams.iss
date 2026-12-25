@@ -6,7 +6,8 @@
 #endif
 
 #define AppName "LivelyDreams"
-#define AppPublisher "LivelyDreams Open Source"
+#define AppPublisher "Jinsu J"
+#define AppWebsite "https://jinsu-2005.github.io/LivelyDreams"
 #define AppURL "https://github.com/jinsu-2005/LivelyDreams"
 #define AppExeName "LivelyDreams.exe"
 #define EngineExeName "LivelyDreamsEngine.exe"
@@ -18,9 +19,10 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
-AppPublisherURL={#AppURL}
+AppPublisherURL={#AppWebsite}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
+LicenseFile=..\LICENSE
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 AllowNoIcons=yes
@@ -52,6 +54,8 @@ Source: "..\target\release\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversio
 Source: "..\target\release\{#EngineExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\{#WebHelperExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\icons\app.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\bundled-wallpapers\*"; DestDir: "{app}\bundled-wallpapers"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 

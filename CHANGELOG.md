@@ -4,37 +4,37 @@ All notable changes to **LivelyDreams** are documented in this file.
 
 ## [0.4.0] - 2026-12-25
 
-### Removed & Archived
-- **Widgets Archived for Future Release:** Moved all desktop widget source code (`widget-core` crate, `engine/widgets.rs`, `studio/weather.rs`, and design assets) into [`future update plan/widget/`](future%20update%20plan/widget/). Removed the Widgets sidebar tab, badge counter, system tray "Show Widgets" action, engine loop hooks, IPC messages, startup logic, settings state, and the `taffy` dependency.
+### Critical Engine & GPU Optimizations
+- **Zero-Copy DXVA Hardware Decode MPO Overlay:** Replaced the leaky `VideoProcessorBlt` + `vp_direct_in_views` surface cache (which pinned up to 24 DXVA surfaces and spiked Intel Iris Xe GPU usage to 63%–75%) with `IDXGIFactoryMedia::CreateDecodeSwapChainForCompositionSurfaceHandle` + DirectComposition MPO overlays (~0% 3D & VPE GPU for neutral video wallpapers), keeping a clean single-pass `ps_nv12` fallback when custom color grading is enabled.
+- **Bounded Low-Latency Decoder & Pause Teardown:** Re-enabled `MF_LOW_LATENCY`, fixed non-bursty `Global FPS Limit` frame pacing, and added `freeze_to_swapchain()` so manual pause and sustained occlusion freeze a sharp desktop frame while releasing `IMFSourceReader` (~100 MB RAM & ~30 MF threads freed, 0% GPU).
+- **WebView2 Power & Cleanup:** Added `ICoreWebView2_3::TrySuspend` on pause, low-power WebGL context defaults, CSS/JS suppression for stray in-page wallpaper settings overlays, and graceful Job Object shutdown.
+- **Task Manager Grouping:** Applied `SetCurrentProcessExplicitAppUserModelID("LivelyDreams.App")` across Studio, Engine, WebHelper, and Setup alongside Job Object containment for clean Windows Task Manager grouping.
 
-### Added
-- **Cursor-Anchored Wallpaper Context Menu:** Right-clicking any wallpaper card opens an edge-clamped context menu with:
-  - Apply to Display (with active monitor selection)
-  - Customize / Properties
-  - Pause / Resume Hover Preview
-  - Add / Remove Favorite
-  - Open File Location
-  - Delete from Library
-- **Anchored Popover Dropdowns:** Replaced center-screen modal pickers in Settings and Wallpaper Customize with trigger-anchored popovers positioned directly below (or flipped above near the bottom edge) the clicked dropdown button, matching trigger width, with click-outside-to-dismiss and full keyboard navigation (`Up` / `Down` / `Enter` / `Space` / `Esc`).
-- **Installer & Microsoft Store (MSIX) Packaging:**
-  - Added Inno Setup script (`packaging/LivelyDreams.iss`) alongside the native Direct2D `LivelyDreamsSetup.exe`.
-  - Added Microsoft Store MSIX packaging manifest (`packaging/msix/AppxManifest.xml`), all 56 required Store logo/tile PNG scales (`packaging/msix/Assets/`), and automated `packaging/msix/build-msix.ps1`.
-  - Added release automation script (`scripts/build-release.ps1`) and GitHub Actions workflow (`.github/workflows/release.yml`) for automatic release builds, tests, SHA-256 checksums, and artifact publishing on `v*` tags.
+### Windows 11 Fluent UI, Themes Studio & Custom Tray Menu
+- **Left-Sidebar Expandable Settings Tree:** Replaced top horizontal Settings tabs with a collapsible left-sidebar tree (*General*, *Performance*, *Playback*, *Displays & Storage*) and concise, zero-caption icon rows.
+- **Themes Studio (`Themes` section below Settings):**
+  - Added **True Windows 11 Dark** (neutral charcoal `#1C1C1C` / `#272727`) and **Clean Light** as default system themes.
+  - Added **5 Curated Additional Themes**: *Midnight Blue*, *OLED Pitch Black*, *Nord Frost*, *Synthwave Glass*, and *Emerald Slate* — automatically hiding the top-right Light/Dark quick-switcher icon whenever an Additional Theme is active.
+  - Added native Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE` (*Mica*, *Acrylic Glass*, *Mica Alt*, *Solid*) + **Surface Opacity** slider (`70%–100%`) + 7 accent swatches.
+  - Added **Custom App Icon Picker** with 6 colorful multi-resolution `.ico` packs (*Aurora*, *Ocean*, *Emerald*, *Sunset*, *Synthwave*, *Obsidian*) updating the window, taskbar, and system tray live.
+- **Custom Fluent Windows 11 System Tray Menu:** Replaced the legacy Win32 `TrackPopupMenu` with a custom-painted rounded-corner Direct2D popup menu matching the active theme and accent, featuring live telemetry, vector icons, Pause/Resume, Clear Wallpaper, Profile switcher, Trim Memory, Open Studio, and Exit.
+- **Anchored Popover Dropdowns & Card Context Menu:** Replaced center-screen modals with trigger-anchored popover dropdowns (edge-flipped, keyboard navigation `Up`/`Down`/`Enter`/`Esc`) and added a cursor-anchored right-click context menu on every wallpaper card.
 
-### Fixed
-- **Disappearing / Unclickable Wallpaper Card Icons:** Fixed hover state handoff between the card surface and top-right action overlay (`actions-tray`) so action icons stay stably visible and clickable without flickering or unmounting when moving the cursor over buttons.
-- **Smooth Hover Preview Playback:** Rewrote hover preview extraction and playback with a 160 ms hover debounce, generation-based mid-decode cancellation, continuous ~2.8 s 10 FPS Media Foundation video clip extraction (`LDA4` cache format), authentic GIF frame delay timings, and immediate frame/memory release on mouse leave or filter/search change.
-- **Unified Multi-Resolution App Icon:** Embedded and applied the multi-resolution LivelyDreams icon (16×16 through 256×256) consistently across `LivelyDreams.exe`, `LivelyDreamsEngine.exe`, `LivelyDreamsWebHelper.exe`, `LivelyDreamsSetup.exe`, window title bars (`WM_SETICON`), taskbar, and system tray.
+### Workflow & Bug Fixes
+- **Auto-Dismissing Toast Notifications:** Replaced persistent header status pills with non-blocking bottom-right toasts that auto-dismiss after ~3.6 seconds (pause on hover + manual dismiss `×`).
+- **Fixed "Open File Location" Bug:** Replaced quoted `explorer.exe /select` calls (which fell back to Documents) with native Win32 `ILCreateFromPathW` + `SHOpenFolderAndSelectItems` to highlight the exact wallpaper file in Explorer.
+- **Async Library Migration (Zero Freeze):** Refactored `Move Library...` / `Reset` onto a background thread with pre-flight disk space & write checks, automatic engine handle release, verified copy + rollback on error, and a top-of-window animated progress banner.
+- **Native Live Library Watcher & Streamlined Import:** Added event-driven `ReadDirectoryChangesW` folder watching (`0%` idle CPU), iconified header/gallery controls with tooltips, removed the broken *Choose Folder / Collection* button, and added a validated **Import Web Wallpaper Folder** picker.
+- **Reliable Card Action Icons & Smooth Hover Previews:** Fixed hover state handoff across card and action tray plus 160 ms debounced, generation-cancellable animated hover previews with immediate RAM release on leave.
 
-### Performance & GPU Optimizations
-- **Direct DXVA Hardware Video Bypass:** Switched DXGI swapchain to opaque `DXGI_SWAP_EFFECT_FLIP_DISCARD` (`DXGI_ALPHA_MODE_IGNORE`), cached `ID3D11VideoProcessorInputView`s, removed `MF_LOW_LATENCY`, and added a fixed-function `VideoProcessorBlt` direct-to-backbuffer fast path when color grading is neutral — cutting video wallpaper GPU load dramatically without spinning the 3D shader engine.
-- **Accurate FPS Throttling:** Video frame stepping now respects `Global FPS Limit` at true 1.0× playback speed without presenting duplicate frames or blocking on VSync.
-- **Smart Auto-Pause by Default:** Updated default suspension policy to pause automatically when any maximized or fullscreen app (including maximized LivelyDreams Studio) covers the desktop, releasing GPU memory (`trim_gpu`) and trimming process working sets immediately.
-- **WebView2 Suspension & Power Tuning:** Added real `ICoreWebView2_3::TrySuspend` on pause, CSS/WebGL pause freezes, low-power WebGL context defaults (`powerPreference: "low-power", antialias: false`), leaner Chromium flags, and graceful WebView2 shutdown before Job Object termination to prevent zombie processes or VRAM leaks.
-- **Zero-Idle-Redraw Studio UI:** Eliminated continuous 120 ms polling loops in favor of event-driven `slint::invoke_from_event_loop` updates, diff-cached 2 s telemetry refreshes, and minimized-window skip (~0% GPU when idle).
+### Web Wallpapers Standardization & Starter Pack
+- **Dual Web Wallpaper Schema Support:** Added full parsing and live property dispatch for both **Lively Wallpaper** (`LivelyInfo.json`, `LivelyProperties.json`, `livelyPropertyListener`) and **Wallpaper Engine** (`project.json`, `general.properties`, `wallpaperPropertyListener.applyUserProperties`).
+- **5 Bundled Original Wallpapers:** Added 5 lightweight, copyright-free (GPL-3.0 / CC0) interactive wallpapers in `assets/bundled-wallpapers/` (*Aurora Silk*, *Fluid Velvet*, *Minimal Glass Clock*, *Cyber Horizon*, *Midnight Rain*) with live-captured `thumb.png` + `preview.gif` previews.
 
-### Changed
-- **Windows 11 Fluent UI Overhaul:** Refined Dark and Light Slate/Mica surface hierarchy, subtle 1 px borders, consistent radii, grouped Settings cards with helper descriptions, full Accent Color propagation (6 curated swatches), polished sidebar telemetry card, and theme-matched Win11 title bar chrome (`DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`, `DWMWA_BORDER_COLOR`).
+### About, Licensing & Distribution
+- **GNU GPL v3.0 & Complete About Page:** Added full `LICENSE` (GPL-3.0-only), clickable Author (**Jinsu J** → `https://github.com/jinsu-2005`), Repository, Report an Issue, Discussions, Project Website, License links, copyable diagnostics, and **Store-aware Updates** (`GetCurrentPackageFullName` redirects Microsoft Store installs to Store PDP and suppresses background auto-checks).
+- **Professional Packaging & CI/CD:** Updated native `LivelyDreamsSetup.exe`, Inno Setup (`packaging/LivelyDreams.iss` with GPL-3.0 license screen + bundled wallpapers), MSIX Store packaging (`packaging/msix/` with 56 Store assets + bundled wallpapers), `scripts/build-release.ps1`, and `.github/workflows/release.yml`.
+- **Widgets Archived:** Moved experimental desktop widgets cleanly into [`future update plan/widget/`](future%20update%20plan/widget/).
 
 ---
 

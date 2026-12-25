@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use studio_core::APP_VERSION;
+use studio_core::{APP_USER_MODEL_ID, APP_VERSION, AUTHOR_NAME, ISSUES_URL, WEBSITE_URL};
 use studio_ipc::pipe::send_command;
 use studio_ipc::EngineCommand;
 use windows::core::{w, Interface, PCWSTR};
@@ -45,7 +45,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{IShellLinkW, SetCurrentProcessExplicitAppUserModelID, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetSystemMetrics, LoadImageW, PostQuitMessage, RegisterClassW, SendMessageW, ShowWindow,
@@ -132,6 +132,8 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let aumid = to_wide(APP_USER_MODEL_ID);
+        let _ = SetCurrentProcessExplicitAppUserModelID(PCWSTR(aumid.as_ptr()));
     }
 
     if uninstall && silent {
@@ -199,6 +201,22 @@ fn perform_install(
         ));
     }
 
+    // Copy LICENSE and bundled original CC0/GPL-3.0 starter wallpapers if present next to setup
+    let src_license = src_dir.join("LICENSE");
+    if src_license.is_file() {
+        let dst_license = install_dir.join("LICENSE");
+        if src_license != dst_license {
+            let _ = fs::copy(&src_license, &dst_license);
+        }
+    }
+    let src_bundled = src_dir.join("bundled-wallpapers");
+    if src_bundled.is_dir() {
+        let dst_bundled = install_dir.join("bundled-wallpapers");
+        if src_bundled != dst_bundled {
+            total_bytes += copy_dir_recursive(&src_bundled, &dst_bundled).unwrap_or(0);
+        }
+    }
+
     // Copy uninstaller binary itself
     let uninst_dst = install_dir.join("Uninstall.exe");
     if current_exe != uninst_dst {
@@ -251,8 +269,25 @@ fn perform_uninstall(install_dir: &Path) -> Result<String, String> {
         let _ = fs::remove_file(install_dir.join(bin));
     }
     let _ = fs::remove_file(install_dir.join("app.ico"));
+    let _ = fs::remove_file(install_dir.join("LICENSE"));
+    let _ = fs::remove_dir_all(install_dir.join("bundled-wallpapers"));
 
     Ok("LivelyDreams uninstalled cleanly".into())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<u64> {
+    fs::create_dir_all(dst)?;
+    let mut bytes = 0u64;
+    for entry in fs::read_dir(src)?.flatten() {
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if sp.is_dir() {
+            bytes += copy_dir_recursive(&sp, &dp)?;
+        } else if sp.is_file() {
+            bytes += fs::copy(&sp, &dp)?;
+        }
+    }
+    Ok(bytes)
 }
 
 fn create_shortcut(
@@ -311,7 +346,9 @@ fn write_uninstall_registry(
 
         set_reg_sz(hkey, "DisplayName", "LivelyDreams");
         set_reg_sz(hkey, "DisplayVersion", APP_VERSION);
-        set_reg_sz(hkey, "Publisher", "LivelyDreams Open Source");
+        set_reg_sz(hkey, "Publisher", AUTHOR_NAME);
+        set_reg_sz(hkey, "URLInfoAbout", WEBSITE_URL);
+        set_reg_sz(hkey, "HelpLink", ISSUES_URL);
         set_reg_sz(hkey, "InstallLocation", &install_dir.display().to_string());
         set_reg_sz(hkey, "DisplayIcon", &format!("{},0", studio_exe.display()));
         set_reg_sz(
@@ -499,8 +536,8 @@ fn run_gui(install_dir: PathBuf, uninstall_mode: bool) {
             &dark as *const i32 as *const c_void,
             4,
         );
-        let caption: u32 = 0x001A100C;
-        let border: u32 = 0x003A2920;
+        let caption: u32 = 0x001C1C1C;
+        let border: u32 = 0x00333333;
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_CAPTION_COLOR,
@@ -570,12 +607,12 @@ fn paint_setup_window(hwnd: HWND) {
             let hf = h as f32;
 
             rt.BeginDraw();
-            rt.Clear(Some(&col(0x0C101A, 1.0)));
+            rt.Clear(Some(&col(0x1C1C1C, 1.0)));
 
-            let white = rt.CreateSolidColorBrush(&col(0xF1F5F9, 1.0), None).unwrap();
-            let sec = rt.CreateSolidColorBrush(&col(0x94A3B8, 1.0), None).unwrap();
-            let card_bg = rt.CreateSolidColorBrush(&col(0x161D2E, 1.0), None).unwrap();
-            let border = rt.CreateSolidColorBrush(&col(0x283552, 1.0), None).unwrap();
+            let white = rt.CreateSolidColorBrush(&col(0xF5F5F5, 1.0), None).unwrap();
+            let sec = rt.CreateSolidColorBrush(&col(0xA3A3A3, 1.0), None).unwrap();
+            let card_bg = rt.CreateSolidColorBrush(&col(0x272727, 1.0), None).unwrap();
+            let border = rt.CreateSolidColorBrush(&col(0x3B3B3B, 1.0), None).unwrap();
             let accent = rt.CreateSolidColorBrush(&col(0x38BDF8, 1.0), None).unwrap();
             let dark_txt = rt.CreateSolidColorBrush(&col(0x04131C, 1.0), None).unwrap();
             let pane_pink = rt.CreateSolidColorBrush(&col(0xF472B6, 0.92), None).unwrap();
@@ -648,7 +685,7 @@ fn paint_setup_window(hwnd: HWND) {
             draw_str(rt, title, &st.fmt_title, &white, 82.0, 22.0, wf - 26.0, 50.0);
             draw_str(
                 rt,
-                &format!("Version {APP_VERSION} · Ultra-Lightweight Native Live Wallpaper Engine"),
+                &format!("Version {APP_VERSION} · GNU GPL v3.0 · Created by {AUTHOR_NAME}"),
                 &st.fmt_sub,
                 &sec,
                 82.0,
