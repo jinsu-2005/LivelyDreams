@@ -1,0 +1,12 @@
+{
+  "id": "bundled-minimal-clock",
+  "name": "Minimal Glass Clock",
+  "kind": "WebHelper",
+  "payload_file": ".",
+  "codec_label": "HTML / Canvas",
+  "resolution": "WebView2",
+  "entry_file": "index.html",
+  "thumb_file": "thumb.png",
+  "preview_file": "preview.gif",
+  "is_interactive": false
+}

@@ -332,27 +332,91 @@ fn classify_managed_package(dir: &Path) -> Option<WallpaperEntry> {
     })
 }
 
+fn parse_project_json_as_lively_info(raw: &str) -> Option<LivelyInfoManifest> {
+    let clean = sanitize_relaxed_json(raw);
+    let val: serde_json::Value = serde_json::from_str(&clean).ok()?;
+    let obj = val.as_object()?;
+    let title = obj.get("title").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let desc = obj
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let file_name = obj.get("file").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let preview_field = obj
+        .get("preview")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let (thumbnail, preview) = match &preview_field {
+        Some(p) if p.to_ascii_lowercase().ends_with(".gif") => (preview_field.clone(), preview_field),
+        Some(_) => (preview_field, None),
+        None => (None, None),
+    };
+    let arguments = if obj
+        .get("general")
+        .and_then(|g| g.get("supportsaudioprocessing"))
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false)
+    {
+        Some("--audio".to_string())
+    } else {
+        None
+    };
+    Some(LivelyInfoManifest {
+        title,
+        desc,
+        file_name,
+        arguments,
+        thumbnail,
+        preview,
+    })
+}
+
 fn read_lively_info_dir(dir: &Path) -> Option<LivelyInfoManifest> {
-    let raw = fs::read_to_string(dir.join("LivelyInfo.json")).ok()?;
-    let clean = sanitize_relaxed_json(&raw);
-    serde_json::from_str::<LivelyInfoManifest>(&clean).ok()
+    if let Ok(raw) = fs::read_to_string(dir.join("LivelyInfo.json")) {
+        let clean = sanitize_relaxed_json(&raw);
+        if let Ok(info) = serde_json::from_str::<LivelyInfoManifest>(&clean) {
+            return Some(info);
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(dir.join("project.json")) {
+        return parse_project_json_as_lively_info(&raw);
+    }
+    None
 }
 
 fn read_lively_info_zip(archive: &mut ZipArchive<File>) -> Option<LivelyInfoManifest> {
-    let mut target: Option<String> = None;
+    let mut lively_target: Option<String> = None;
+    let mut we_target: Option<String> = None;
     for name in archive.file_names() {
         let lower = name.replace('\\', "/").to_ascii_lowercase();
         if lower == "livelyinfo.json" || lower.ends_with("/livelyinfo.json") {
-            target = Some(name.to_string());
+            lively_target = Some(name.to_string());
             break;
         }
+        if we_target.is_none() && (lower == "project.json" || lower.ends_with("/project.json")) {
+            we_target = Some(name.to_string());
+        }
     }
-    let target = target?;
-    let mut item = archive.by_name(&target).ok()?;
-    let mut s = String::new();
-    item.read_to_string(&mut s).ok()?;
-    let clean = sanitize_relaxed_json(&s);
-    serde_json::from_str::<LivelyInfoManifest>(&clean).ok()
+    if let Some(target) = lively_target {
+        if let Ok(mut item) = archive.by_name(&target) {
+            let mut s = String::new();
+            if item.read_to_string(&mut s).is_ok() {
+                let clean = sanitize_relaxed_json(&s);
+                if let Ok(info) = serde_json::from_str::<LivelyInfoManifest>(&clean) {
+                    return Some(info);
+                }
+            }
+        }
+    }
+    if let Some(target) = we_target {
+        if let Ok(mut item) = archive.by_name(&target) {
+            let mut s = String::new();
+            if item.read_to_string(&mut s).is_ok() {
+                return parse_project_json_as_lively_info(&s);
+            }
+        }
+    }
+    None
 }
 
 /// Accurately distinguishes cursor/click/audio-reactive Interactive web scenes from ambient Web shaders/canvases.
@@ -1038,23 +1102,43 @@ pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<(), String
     Ok(())
 }
 
-/// Loads `LivelyProperties.json` controls for a web wallpaper (from directory or ZIP without full extraction)
-/// preserving exact author key order, handling relaxed JSON (trailing commas), and enumerating `folderDropdown` assets!
+/// Loads customizable properties for a web wallpaper from EITHER:
+/// 1. Lively Wallpaper `LivelyProperties.json`, OR
+/// 2. Wallpaper Engine `project.json` (`general.properties`)
+/// from a folder or ZIP archive without full extraction!
 pub fn load_lively_properties(
     source: &str,
     overrides: &HashMap<String, PropValue>,
 ) -> Vec<LivelyPropDef> {
     let path = Path::new(source);
-    let raw = read_lively_properties_raw(path);
-    let Some(raw) = raw else {
-        return Vec::new();
-    };
-    parse_lively_properties_json_with_source(&raw, Some(path), overrides)
+    if let Some(raw) = read_named_json_from_source(path, "livelyproperties.json") {
+        let props = parse_lively_properties_json_with_source(&raw, Some(path), overrides);
+        if !props.is_empty() {
+            return props;
+        }
+    }
+    if let Some(raw) = read_named_json_from_source(path, "project.json") {
+        return parse_wallpaper_engine_project_props(&raw, Some(path), overrides);
+    }
+    Vec::new()
 }
 
-fn read_lively_properties_raw(path: &Path) -> Option<String> {
+fn read_named_json_from_source(path: &Path, filename_lower: &str) -> Option<String> {
     if path.is_dir() {
-        return fs::read_to_string(path.join("LivelyProperties.json")).ok();
+        if let Ok(rd) = fs::read_dir(path) {
+            for e in rd.flatten() {
+                if e.file_name()
+                    .to_str()
+                    .map(|n| n.eq_ignore_ascii_case(filename_lower))
+                    .unwrap_or(false)
+                {
+                    if let Ok(s) = fs::read_to_string(e.path()) {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+        return None;
     }
     if path
         .extension()
@@ -1064,10 +1148,11 @@ fn read_lively_properties_raw(path: &Path) -> Option<String> {
     {
         let file = File::open(path).ok()?;
         let mut archive = ZipArchive::new(file).ok()?;
+        let suffix = format!("/{filename_lower}");
         let mut target = None;
         for name in archive.file_names() {
             let low = name.replace('\\', "/").to_ascii_lowercase();
-            if low == "livelyproperties.json" || low.ends_with("/livelyproperties.json") {
+            if low == filename_lower || low.ends_with(&suffix) {
                 target = Some(name.to_string());
                 break;
             }
@@ -1079,7 +1164,327 @@ fn read_lively_properties_raw(path: &Path) -> Option<String> {
         return Some(s);
     }
     path.parent()
-        .and_then(|p| fs::read_to_string(p.join("LivelyProperties.json")).ok())
+        .and_then(|p| read_named_json_from_source(p, filename_lower))
+}
+
+/// Converts Wallpaper Engine `"r g b"` (`0.0..=1.0` space-separated floats) to `#RRGGBB`.
+pub fn we_color_to_hex(raw: &str) -> String {
+    let t = raw.trim();
+    if t.starts_with('#') && (t.len() == 7 || t.len() == 4) {
+        return t.to_string();
+    }
+    let nums: Vec<f32> = t
+        .split_whitespace()
+        .filter_map(|p| p.parse::<f32>().ok())
+        .collect();
+    if nums.len() >= 3 {
+        let r = (nums[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let g = (nums[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let b = (nums[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+        return format!("#{r:02X}{g:02X}{b:02X}");
+    }
+    "#38BDF8".to_string()
+}
+
+/// Parses Wallpaper Engine `project.json` -> `general.properties` schema cleanly into `LivelyPropDef`.
+pub fn parse_wallpaper_engine_project_props(
+    raw: &str,
+    source: Option<&Path>,
+    overrides: &HashMap<String, PropValue>,
+) -> Vec<LivelyPropDef> {
+    let cleaned = sanitize_relaxed_json(raw);
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
+        return Vec::new();
+    };
+    let Some(props_map) = root
+        .get("general")
+        .and_then(|g| g.get("properties"))
+        .and_then(|p| p.as_object())
+    else {
+        return Vec::new();
+    };
+
+    let mut ordered: Vec<(i64, usize, String, &serde_json::Map<String, serde_json::Value>)> =
+        Vec::new();
+    for (idx, (k, v)) in props_map.iter().enumerate() {
+        let Some(obj) = v.as_object() else { continue };
+        let order = obj.get("order").and_then(|o| o.as_i64()).unwrap_or(1000 + idx as i64);
+        ordered.push((order, idx, k.clone(), obj));
+    }
+    ordered.sort_by_key(|(ord, idx, _, _)| (*ord, *idx));
+
+    let mut out = Vec::new();
+    for (_, _, key, obj) in ordered {
+        if key.eq_ignore_ascii_case("schemecolor") && obj.get("text").and_then(|v| v.as_str()) == Some("ui_browse_properties_scheme_color") {
+            // Friendly label for standard WE scheme color
+        }
+        let ptype = obj
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let raw_label = obj.get("text").and_then(|v| v.as_str()).unwrap_or(&key);
+        let label = if raw_label == "ui_browse_properties_scheme_color" {
+            "Scheme Color".to_string()
+        } else {
+            // Strip simple HTML tags some WE creators put in `text` (e.g. `<b>Header</b>`)
+            strip_simple_html_tags(raw_label)
+        };
+        if label.trim().is_empty() {
+            continue;
+        }
+
+        match ptype.as_str() {
+            "bool" | "checkbox" => {
+                let def_v = obj.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+                let value = overrides.get(&key).cloned().unwrap_or(PropValue::Bool(def_v));
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::Checkbox,
+                    value,
+                    min: 0.0,
+                    max: 1.0,
+                    step: 1.0,
+                    options: Vec::new(),
+                    folder: String::new(),
+                });
+            }
+            "slider" => {
+                let min = obj.get("min").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let max = obj.get("max").and_then(|v| v.as_f64()).unwrap_or(100.0);
+                let step = obj
+                    .get("step")
+                    .and_then(|v| v.as_f64())
+                    .or_else(|| {
+                        obj.get("precision").and_then(|p| p.as_u64()).map(|prec| {
+                            if prec == 0 {
+                                1.0
+                            } else {
+                                10f64.powi(-(prec as i32))
+                            }
+                        })
+                    })
+                    .unwrap_or(1.0);
+                let def_v = obj.get("value").and_then(|v| v.as_f64()).unwrap_or(min);
+                let value = overrides
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(PropValue::Number(def_v));
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::Slider,
+                    value,
+                    min,
+                    max,
+                    step,
+                    options: Vec::new(),
+                    folder: String::new(),
+                });
+            }
+            "color" => {
+                let raw_col = obj
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("0.22 0.74 0.97");
+                let def_hex = we_color_to_hex(raw_col);
+                let value = match overrides.get(&key) {
+                    Some(PropValue::String(s)) => PropValue::String(we_color_to_hex(s)),
+                    Some(other) => other.clone(),
+                    None => PropValue::String(def_hex),
+                };
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::Color,
+                    value,
+                    min: 0.0,
+                    max: 0.0,
+                    step: 0.0,
+                    options: Vec::new(),
+                    folder: String::new(),
+                });
+            }
+            "combo" => {
+                let mut options = Vec::new();
+                let mut raw_vals: Vec<serde_json::Value> = Vec::new();
+                if let Some(arr) = obj.get("options").and_then(|v| v.as_array()) {
+                    for opt in arr {
+                        if let Some(lbl) = opt.get("label").and_then(|l| l.as_str()) {
+                            options.push(lbl.to_string());
+                            raw_vals.push(opt.get("value").cloned().unwrap_or(serde_json::Value::Null));
+                        }
+                    }
+                }
+                let def_idx = if let Some(v) = obj.get("value") {
+                    raw_vals.iter().position(|rv| rv == v).unwrap_or(0) as f64
+                } else {
+                    0.0
+                };
+                let value = overrides
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(PropValue::Number(def_idx));
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::Dropdown,
+                    value,
+                    min: 0.0,
+                    max: options.len().saturating_sub(1) as f64,
+                    step: 1.0,
+                    options,
+                    folder: String::new(),
+                });
+            }
+            "textinput" | "textbox" => {
+                let def_v = obj
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let value = overrides
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(PropValue::String(def_v));
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::TextInput,
+                    value,
+                    min: 0.0,
+                    max: 0.0,
+                    step: 0.0,
+                    options: Vec::new(),
+                    folder: String::new(),
+                });
+            }
+            "text" | "title" => {
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::Label,
+                    value: PropValue::String(String::new()),
+                    min: 0.0,
+                    max: 0.0,
+                    step: 0.0,
+                    options: Vec::new(),
+                    folder: String::new(),
+                });
+            }
+            "file" | "directory" => {
+                let folder = obj
+                    .get("folder")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let options = list_folder_dropdown_files(source, &folder);
+                let def_v = obj
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let value = overrides
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(PropValue::String(def_v));
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: if options.is_empty() {
+                        LivelyPropKind::TextInput
+                    } else {
+                        LivelyPropKind::FolderDropdown
+                    },
+                    value,
+                    min: 0.0,
+                    max: options.len().saturating_sub(1) as f64,
+                    step: 1.0,
+                    options,
+                    folder,
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn strip_simple_html_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Copies any original/CC0 bundled starter wallpapers shipped alongside the app into the Managed
+/// Library on first launch (only when not already present), giving new users an instant offline showcase.
+pub fn seed_bundled_wallpapers_if_needed() -> usize {
+    let marker = crate::app_data_dir().join(".bundled_seeded_v1");
+    if marker.is_file() {
+        return 0;
+    }
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("bundled-wallpapers"));
+            candidates.push(dir.join("assets").join("bundled-wallpapers"));
+            if let Some(p1) = dir.parent().and_then(|p| p.parent()) {
+                candidates.push(p1.join("assets").join("bundled-wallpapers"));
+            }
+        }
+    }
+    candidates.push(PathBuf::from("assets").join("bundled-wallpapers"));
+
+    let Some(src_root) = candidates.into_iter().find(|p| p.is_dir()) else {
+        return 0;
+    };
+
+    let lib = library_dir();
+    if fs::create_dir_all(&lib).is_err() {
+        return 0;
+    }
+    let mut seeded = 0usize;
+    if let Ok(rd) = fs::read_dir(&src_root) {
+        for e in rd.flatten() {
+            let sp = e.path();
+            if !sp.is_dir() {
+                continue;
+            }
+            let dst = lib.join(e.file_name());
+            if dst.exists() {
+                continue;
+            }
+            if copy_dir_simple(&sp, &dst).is_ok() {
+                seeded += 1;
+            }
+        }
+    }
+    let _ = fs::create_dir_all(crate::app_data_dir());
+    let _ = fs::write(marker, "1");
+    seeded
+}
+
+fn copy_dir_simple(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)?.flatten() {
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if sp.is_dir() {
+            copy_dir_simple(&sp, &dp)?;
+        } else if sp.is_file() {
+            fs::copy(&sp, &dp)?;
+        }
+    }
+    Ok(())
 }
 
 fn list_folder_dropdown_files(source: Option<&Path>, folder: &str) -> Vec<String> {
@@ -1715,6 +2120,39 @@ mod tests {
         assert_eq!(props[5].key, "splat");
         assert_eq!(props[5].kind, LivelyPropKind::Button);
         assert!(discover_default_folders().is_empty());
+    }
+
+    #[test]
+    fn parses_wallpaper_engine_project_json_schema() {
+        let json = r#"{
+            "title": "Cyber Wave",
+            "file": "index.html",
+            "type": "web",
+            "general": {
+                "supportsaudioprocessing": true,
+                "properties": {
+                    "speed": { "order": 2, "text": "<b>Wave Speed</b>", "type": "slider", "min": 1, "max": 10, "value": 4 },
+                    "schemecolor": { "order": 0, "text": "ui_browse_properties_scheme_color", "type": "color", "value": "1 0.5 0" },
+                    "glow": { "order": 1, "text": "Enable Glow", "type": "bool", "value": true },
+                    "style": { "order": 3, "text": "Style", "type": "combo", "value": "neon", "options": [
+                        { "label": "Classic", "value": "classic" },
+                        { "label": "Neon", "value": "neon" }
+                    ]}
+                }
+            }
+        }"#;
+        let props = parse_wallpaper_engine_project_props(json, None, &HashMap::new());
+        assert_eq!(props.len(), 4);
+        assert_eq!(props[0].key, "schemecolor");
+        assert_eq!(props[0].label, "Scheme Color");
+        assert_eq!(props[0].value, PropValue::String("#FF8000".into()));
+        assert_eq!(props[1].key, "glow");
+        assert_eq!(props[1].kind, LivelyPropKind::Checkbox);
+        assert_eq!(props[2].key, "speed");
+        assert_eq!(props[2].label, "Wave Speed");
+        assert_eq!(props[3].key, "style");
+        assert_eq!(props[3].options, vec!["Classic".to_string(), "Neon".to_string()]);
+        assert_eq!(props[3].value, PropValue::Number(1.0));
     }
 
     #[test]

@@ -1,0 +1,72 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Cyber Horizon</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#0c0718}canvas{display:block;width:100%;height:100%}</style></head>
+<body><canvas id="c"></canvas><script>
+const c=document.getElementById('c'),x=c.getContext('2d',{alpha:false});
+const T=[
+  {sky1:'#0a0618',sky2:'#281147',sun1:'#fde047',sun2:'#ec4899',grid:'#38bdf8',glow:'#f472b6'},
+  {sky1:'#06101c',sky2:'#0f2c4c',sun1:'#e0f2fe',sun2:'#38bdf8',grid:'#22d3ee',glow:'#38bdf8'},
+  {sky1:'#051310',sky2:'#0f382b',sun1:'#d9f99d',sun2:'#10b981',grid:'#34d399',glow:'#34d399'},
+  {sky1:'#140b06',sky2:'#3b1c0c',sun1:'#fef08a',sun2:'#f97316',grid:'#fbbf24',glow:'#fb923c'}
+];
+const cfg={theme:0,speed:1.0,parallax:0.8};
+function applyKey(k,v){
+  if(k==='theme') cfg.theme=Math.max(0,Math.min(3,Number(v)|0));
+  if(k==='speed') cfg.speed=Number(v)||1;
+  if(k==='parallax') cfg.parallax=Number(v)||0;
+}
+window.livelyPropertyListener=applyKey;
+window.wallpaperPropertyListener={applyUserProperties(p){for(const k in p) if(p[k]) applyKey(k,p[k].value);}};
+let W=0,H=0,mx=0,my=0,tx=0,ty=0,t=0;
+function resize(){W=c.width=innerWidth;H=c.height=innerHeight;}
+addEventListener('resize',resize);resize();
+addEventListener('pointermove',e=>{tx=(e.clientX/Math.max(1,W)-0.5)*2;ty=(e.clientY/Math.max(1,H)-0.5)*2;});
+function draw(){
+  t+=0.02*cfg.speed;
+  mx+=(tx-mx)*0.05; my+=(ty-my)*0.05;
+  const th=T[cfg.theme]||T[0];
+  const hy=H*0.56+my*18*cfg.parallax;
+  const bg=x.createLinearGradient(0,0,0,hy);
+  bg.addColorStop(0,th.sky1); bg.addColorStop(1,th.sky2);
+  x.fillStyle=bg; x.fillRect(0,0,W,H);
+  // Sun
+  const sx=W*0.5+mx*28*cfg.parallax, sr=Math.min(W,H)*0.22;
+  const sg=x.createLinearGradient(sx,hy-sr*1.6,sx,hy);
+  sg.addColorStop(0,th.sun1); sg.addColorStop(1,th.sun2);
+  x.save();
+  x.shadowColor=th.glow; x.shadowBlur=45;
+  x.fillStyle=sg;
+  x.beginPath(); x.arc(sx,hy-sr*0.25,sr,0,6.283); x.fill();
+  x.restore();
+  // Horizon cut stripes on sun
+  x.fillStyle=th.sky2;
+  for(let i=0;i<5;i++){
+    const sy=hy-sr*0.08-i*sr*0.14;
+    x.fillRect(sx-sr-4,sy,sr*2+8,2+i*0.9);
+  }
+  // Ground
+  const gr=x.createLinearGradient(0,hy,0,H);
+  gr.addColorStop(0,'#0c0816'); gr.addColorStop(1,'#04040a');
+  x.fillStyle=gr; x.fillRect(0,hy,W,H-hy);
+  // Perspective grid
+  x.strokeStyle=th.grid; x.lineWidth=1.2;
+  const cols=16;
+  for(let i=-cols;i<=cols;i++){
+    const bx=W*0.5+i*(W*0.11)+mx*40*cfg.parallax;
+    x.globalAlpha=Math.max(0.08,0.45-Math.abs(i)*0.025);
+    x.beginPath(); x.moveTo(W*0.5+i*20+mx*12*cfg.parallax,hy); x.lineTo(bx,H); x.stroke();
+  }
+  const rows=12;
+  for(let j=0;j<rows;j++){
+    const p=((j+(t%1))/rows);
+    const y=hy+Math.pow(p,2.2)*(H-hy);
+    x.globalAlpha=0.12+p*0.48;
+    x.beginPath(); x.moveTo(0,y); x.lineTo(W,y); x.stroke();
+  }
+  x.globalAlpha=1;
+  // Horizon neon line
+  x.strokeStyle=th.glow; x.lineWidth=2;
+  x.beginPath(); x.moveTo(0,hy); x.lineTo(W,hy); x.stroke();
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script></body></html>

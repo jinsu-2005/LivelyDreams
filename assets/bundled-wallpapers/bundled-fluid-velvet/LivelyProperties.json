@@ -1,0 +1,28 @@
+{
+  "primaryColor": {
+    "type": "color",
+    "text": "Primary Glow",
+    "value": "#38BDF8"
+  },
+  "secondaryColor": {
+    "type": "color",
+    "text": "Secondary Glow",
+    "value": "#A855F7"
+  },
+  "speed": {
+    "type": "slider",
+    "text": "Swirl Speed",
+    "min": 0.2,
+    "max": 2.4,
+    "step": 0.1,
+    "value": 1.0
+  },
+  "trails": {
+    "type": "slider",
+    "text": "Silk Persistence",
+    "min": 0.85,
+    "max": 0.97,
+    "step": 0.01,
+    "value": 0.93
+  }
+}

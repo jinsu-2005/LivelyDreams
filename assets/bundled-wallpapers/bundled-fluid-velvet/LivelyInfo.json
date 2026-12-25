@@ -1,0 +1,13 @@
+{
+  "AppVersion": "0.4.0",
+  "Title": "Fluid Velvet",
+  "Desc": "Interactive glowing liquid ink ribbons that swirl smoothly around your cursor.",
+  "Author": "Jinsu J",
+  "License": "GPL-3.0 / CC0",
+  "Contact": "https://github.com/jinsu-2005/LivelyDreams",
+  "Type": 1,
+  "FileName": "index.html",
+  "Thumbnail": "thumb.png",
+  "Preview": "preview.gif",
+  "IsAbsolutePath": false
+}

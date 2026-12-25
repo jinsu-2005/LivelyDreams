@@ -1,0 +1,30 @@
+{
+  "h24": {
+    "type": "checkbox",
+    "text": "24-Hour Format",
+    "value": false
+  },
+  "seconds": {
+    "type": "checkbox",
+    "text": "Show Seconds",
+    "value": false
+  },
+  "showDate": {
+    "type": "checkbox",
+    "text": "Show Date",
+    "value": true
+  },
+  "accentColor": {
+    "type": "color",
+    "text": "Accent Glow",
+    "value": "#38BDF8"
+  },
+  "speed": {
+    "type": "slider",
+    "text": "Backdrop Drift",
+    "min": 0.0,
+    "max": 2.0,
+    "step": 0.1,
+    "value": 0.7
+  }
+}

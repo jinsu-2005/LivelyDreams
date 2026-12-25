@@ -1,0 +1,68 @@
+{
+  "title": "Aurora Silk",
+  "description": "Flowing northern lights silk ribbons with starlight and subtle cursor parallax.",
+  "file": "index.html",
+  "preview": "preview.gif",
+  "type": "web",
+  "general": {
+    "properties": {
+      "palette": {
+        "order": 0,
+        "text": "Color Palette",
+        "type": "combo",
+        "value": 0,
+        "options": [
+          {
+            "label": "Arctic Cyan",
+            "value": 0
+          },
+          {
+            "label": "Violet Dusk",
+            "value": 1
+          },
+          {
+            "label": "Emerald Borealis",
+            "value": 2
+          },
+          {
+            "label": "Solar Gold",
+            "value": 3
+          }
+        ]
+      },
+      "speed": {
+        "order": 1,
+        "text": "Flow Speed",
+        "type": "slider",
+        "min": 0.2,
+        "max": 2.5,
+        "step": 0.1,
+        "value": 1.0
+      },
+      "glow": {
+        "order": 2,
+        "text": "Glow Intensity",
+        "type": "slider",
+        "min": 0.4,
+        "max": 1.8,
+        "step": 0.1,
+        "value": 1.1
+      },
+      "stars": {
+        "order": 3,
+        "text": "Starfield",
+        "type": "bool",
+        "value": true
+      },
+      "parallax": {
+        "order": 4,
+        "text": "Mouse Parallax",
+        "type": "slider",
+        "min": 0.0,
+        "max": 1.5,
+        "step": 0.1,
+        "value": 0.8
+      }
+    }
+  }
+}

@@ -1,0 +1,52 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Midnight Rain</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#070b12}canvas{display:block;width:100%;height:100%}</style></head>
+<body><canvas id="c"></canvas><script>
+const c=document.getElementById('c'),x=c.getContext('2d',{alpha:false});
+const M=[
+  {bg1:'#080e1a',bg2:'#101d33',bokeh:['#38bdf8','#818cf8','#e0f2fe','#60a5fa']},
+  {bg1:'#0e0717',bg2:'#211138',bokeh:['#f472b6','#38bdf8','#c084fc','#fb7185']},
+  {bg1:'#140d0a',bg2:'#281912',bokeh:['#fbbf24','#fb923c','#fde68a','#f87171']},
+  {bg1:'#061210',bg2:'#0e2621',bokeh:['#34d399','#2dd4bf','#a7f3d0','#38bdf8']}
+];
+const cfg={mood:0,density:120,wind:1.5};
+function applyKey(k,v){
+  if(k==='mood') cfg.mood=Math.max(0,Math.min(3,Number(v)|0));
+  if(k==='density') cfg.density=Math.max(30,Math.min(240,Number(v)|0));
+  if(k==='wind') cfg.wind=Number(v)||0;
+}
+window.livelyPropertyListener=applyKey;
+window.wallpaperPropertyListener={applyUserProperties(p){for(const k in p) if(p[k]) applyKey(k,p[k].value);}};
+let W=0,H=0,t=0;
+function resize(){W=c.width=innerWidth;H=c.height=innerHeight;}
+addEventListener('resize',resize);resize();
+const bokeh=Array.from({length:22},(_,i)=>({x:Math.random(),y:0.15+Math.random()*0.75,r:24+Math.random()*58,ci:i%4,p:Math.random()*6.28}));
+const drops=Array.from({length:240},()=>({x:Math.random(),y:Math.random(),len:14+Math.random()*24,sp:0.012+Math.random()*0.018,a:0.15+Math.random()*0.35}));
+function draw(){
+  t+=0.015;
+  const m=M[cfg.mood]||M[0];
+  const g=x.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,m.bg1); g.addColorStop(1,m.bg2);
+  x.fillStyle=g; x.fillRect(0,0,W,H);
+  for(const b of bokeh){
+    const bx=b.x*W+Math.sin(t*0.5+b.p)*10, by=b.y*H+Math.cos(t*0.4+b.p)*6;
+    const rg=x.createRadialGradient(bx,by,0,bx,by,b.r);
+    rg.addColorStop(0,m.bokeh[b.ci]+'38');
+    rg.addColorStop(0.7,m.bokeh[b.ci]+'12');
+    rg.addColorStop(1,'rgba(0,0,0,0)');
+    x.fillStyle=rg; x.beginPath(); x.arc(bx,by,b.r,0,6.283); x.fill();
+  }
+  x.lineWidth=1.1;
+  const n=Math.min(drops.length,cfg.density);
+  for(let i=0;i<n;i++){
+    const d=drops[i];
+    d.y+=d.sp; d.x+=(cfg.wind*0.0007);
+    if(d.y>1.05){d.y=-0.05;d.x=Math.random();}
+    if(d.x>1.05) d.x-=1.1; if(d.x<-0.05) d.x+=1.1;
+    const px=d.x*W, py=d.y*H;
+    x.strokeStyle=`rgba(215,232,255,${d.a.toFixed(2)})`;
+    x.beginPath(); x.moveTo(px,py); x.lineTo(px+cfg.wind*2.2,py+d.len); x.stroke();
+  }
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script></body></html>

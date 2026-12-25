@@ -1,0 +1,72 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Aurora Silk</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#070a12}canvas{display:block;width:100%;height:100%}</style></head>
+<body><canvas id="c"></canvas><script>
+const c=document.getElementById('c'),x=c.getContext('2d',{alpha:false});
+const P=[
+  ['#07101e','#0ea5e9','#22d3ee','#6366f1','#34d399'],
+  ['#0d0818','#a855f7','#ec4899','#6366f1','#38bdf8'],
+  ['#051411','#10b981','#34d399','#06b6d4','#a3e635'],
+  ['#140d07','#f59e0b','#fb7185','#f97316','#fde047']
+];
+const cfg={palette:0,speed:1.0,glow:1.1,stars:true,parallax:0.8};
+let W=0,H=0,mx=0,my=0,tx=0,ty=0,t=0;
+const stars=Array.from({length:120},()=>({x:Math.random(),y:Math.random()*0.72,r:0.6+Math.random()*1.4,p:Math.random()*6.28}));
+function resize(){W=c.width=innerWidth;H=c.height=innerHeight;}
+addEventListener('resize',resize);resize();
+addEventListener('pointermove',e=>{tx=(e.clientX/Math.max(1,W)-0.5)*2;ty=(e.clientY/Math.max(1,H)-0.5)*2;});
+function applyKey(k,v){
+  if(k==='palette') cfg.palette=Math.max(0,Math.min(3,Number(v)|0));
+  if(k==='speed') cfg.speed=Number(v)||1;
+  if(k==='glow') cfg.glow=Number(v)||1;
+  if(k==='stars') cfg.stars=Boolean(v);
+  if(k==='parallax') cfg.parallax=Number(v)||0;
+}
+window.livelyPropertyListener=applyKey;
+window.wallpaperPropertyListener={applyUserProperties(p){for(const k in p) if(p[k]) applyKey(k,p[k].value);}};
+function draw(){
+  t+=0.014*cfg.speed;
+  mx+=(tx-mx)*0.04; my+=(ty-my)*0.04;
+  const pal=P[cfg.palette]||P[0];
+  const bg=x.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,pal[0]); bg.addColorStop(1,'#04060b');
+  x.fillStyle=bg; x.fillRect(0,0,W,H);
+  if(cfg.stars){
+    for(const s of stars){
+      const a=0.25+0.55*(0.5+0.5*Math.sin(t*1.6+s.p));
+      x.fillStyle=`rgba(235,245,255,${a.toFixed(2)})`;
+      x.beginPath();
+      x.arc((s.x*W+mx*18*cfg.parallax+W)%W,(s.y*H+my*12*cfg.parallax+H)%H,s.r,0,6.283);
+      x.fill();
+    }
+  }
+  x.save();
+  x.globalCompositeOperation='screen';
+  for(let r=0;r<4;r++){
+    const col=pal[1+r];
+    const baseY=H*(0.30+r*0.12)+my*32*cfg.parallax*(r*0.3+0.5);
+    const amp=H*(0.06+r*0.02);
+    const g=x.createLinearGradient(0,baseY-amp*2.4,0,baseY+amp*2.6);
+    g.addColorStop(0,'rgba(0,0,0,0)');
+    g.addColorStop(0.45,col);
+    g.addColorStop(1,'rgba(0,0,0,0)');
+    x.globalAlpha=Math.min(0.62,0.28*cfg.glow);
+    x.fillStyle=g;
+    x.beginPath();
+    x.moveTo(0,H);
+    const steps=28;
+    for(let i=0;i<=steps;i++){
+      const u=i/steps;
+      const px=u*W;
+      const wave=Math.sin(u*5.2+t*(0.8+r*0.22)+r*1.7+mx*1.4*cfg.parallax)*amp
+                +Math.cos(u*9.1-t*(0.55+r*0.14)+r)*amp*0.42;
+      x.lineTo(px,baseY+wave);
+    }
+    x.lineTo(W,H);
+    x.closePath();
+    x.fill();
+  }
+  x.restore();
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script></body></html>

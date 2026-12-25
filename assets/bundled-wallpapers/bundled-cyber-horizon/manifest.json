@@ -1,0 +1,12 @@
+{
+  "id": "bundled-cyber-horizon",
+  "name": "Cyber Horizon",
+  "kind": "WebHelper",
+  "payload_file": ".",
+  "codec_label": "HTML / Canvas",
+  "resolution": "Interactive",
+  "entry_file": "index.html",
+  "thumb_file": "thumb.png",
+  "preview_file": "preview.gif",
+  "is_interactive": true
+}

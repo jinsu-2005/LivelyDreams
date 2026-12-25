@@ -1,0 +1,29 @@
+{
+  "mood": {
+    "type": "dropdown",
+    "text": "Mood Tint",
+    "value": 0,
+    "items": [
+      "Midnight Blue",
+      "Tokyo Neon",
+      "Warm Cafe",
+      "Forest Storm"
+    ]
+  },
+  "density": {
+    "type": "slider",
+    "text": "Rain Density",
+    "min": 40,
+    "max": 220,
+    "step": 10,
+    "value": 120
+  },
+  "wind": {
+    "type": "slider",
+    "text": "Wind Angle",
+    "min": -6.0,
+    "max": 6.0,
+    "step": 0.5,
+    "value": 1.5
+  }
+}
