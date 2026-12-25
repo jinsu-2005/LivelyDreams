@@ -57,36 +57,99 @@ export struct UiMonitorRow {
 
 global Theme {
     in-out property <bool> dark: true;
+    /// 0=Default (Light/True Win11 Dark), 1=Midnight Blue, 2=OLED Black, 3=Nord Frost, 4=Synthwave Glass, 5=Emerald Slate
+    in-out property <int> preset: 0;
+    in-out property <float> surface-alpha: 0.92;
     in-out property <color> accent: #38BDF8;
 
-    out property <color> accent-ui: dark ? accent : (accent == #38BDF8 ? #0284C7 : accent == #34D399 ? #059669 : accent == #FBBF24 ? #D97706 : accent.darker(0.18));
-    out property <color> accent-soft: dark ? accent-ui.with-alpha(0.15) : accent-ui.with-alpha(0.12);
-    out property <color> accent-border: dark ? accent-ui.with-alpha(0.55) : accent-ui.with-alpha(0.45);
-    out property <color> brand-violet: dark ? #A78BFA : #7C3AED;
-    out property <color> brand-coral: dark ? #FB7185 : #E11D48;
+    out property <bool> is-dark: preset != 0 || dark;
 
-    // Refined Windows 11 Mica / Slate surface hierarchy
-    out property <color> bg-canvas: dark ? #0C101A : #F3F5F9;
-    out property <color> bg-rail: dark ? #111624 : #EAEFF6;
-    out property <color> bg-surface: dark ? #161D2E : #FFFFFF;
-    out property <color> bg-elevated: dark ? #1E273C : #F7F9FC;
-    out property <color> bg-hover: dark ? #26324B : #E7EDF6;
-    out property <color> bg-popover: dark ? #192235 : #FFFFFF;
-    out property <color> bg-modal: dark ? #151D2F : #FFFFFF;
+    out property <color> accent-ui: preset == 3
+        ? #88C0D0
+        : preset == 4
+            ? #F472B6
+            : preset == 5
+                ? #34D399
+                : is-dark
+                    ? accent
+                    : (accent == #38BDF8 ? #0067C0 : accent == #34D399 ? #059669 : accent == #FBBF24 ? #D97706 : accent.darker(0.18));
+    out property <color> accent-soft: is-dark ? accent-ui.with-alpha(0.16) : accent-ui.with-alpha(0.12);
+    out property <color> accent-border: is-dark ? accent-ui.with-alpha(0.55) : accent-ui.with-alpha(0.45);
+    out property <color> brand-violet: is-dark ? #A78BFA : #7C3AED;
+    out property <color> brand-coral: is-dark ? #FB7185 : #E11D48;
 
-    out property <color> border: dark ? #ffffff12 : #0f172a14;
-    out property <color> border-subtle: dark ? #ffffff0a : #0f172a0c;
-    out property <color> border-strong: dark ? #ffffff24 : #0f172a24;
+    // Pro Windows 11 Neutral Charcoal Dark + Clean Light + 5 Curated Additional Themes
+    out property <color> bg-canvas: preset == 1 ? #0C101A
+        : preset == 2 ? #000000
+        : preset == 3 ? #242933
+        : preset == 4 ? #110B1F
+        : preset == 5 ? #091411
+        : dark ? #1C1C1C : #F3F3F3;
 
-    out property <color> text-primary: dark ? #F3F6FB : #0F172A;
-    out property <color> text-secondary: dark ? #9AA8C3 : #475569;
-    out property <color> text-muted: dark ? #6E7E9C : #64748B;
-    out property <color> on-accent: dark ? #04131C : #FFFFFF;
+    out property <color> bg-rail: (preset == 1 ? #111624
+        : preset == 2 ? #070709
+        : preset == 3 ? #2B303C
+        : preset == 4 ? #170F2B
+        : preset == 5 ? #0D1B17
+        : dark ? #202020 : #EBEBEB).with-alpha(clamp(surface-alpha + 0.04, 0.76, 1.0));
 
-    out property <color> eco: dark ? #34D399 : #059669;
-    out property <color> mod: dark ? #FBBF24 : #D97706;
-    out property <color> warn: dark ? #F87171 : #DC2626;
-    out property <color> shadow-col: dark ? #00000090 : #0f172a28;
+    out property <color> bg-surface: (preset == 1 ? #161D2E
+        : preset == 2 ? #0E0E12
+        : preset == 3 ? #323947
+        : preset == 4 ? #1E1438
+        : preset == 5 ? #12231E
+        : dark ? #272727 : #FFFFFF).with-alpha(clamp(surface-alpha, 0.72, 1.0));
+
+    out property <color> bg-elevated: (preset == 1 ? #1E273C
+        : preset == 2 ? #16161C
+        : preset == 3 ? #3B4252
+        : preset == 4 ? #281B4A
+        : preset == 5 ? #182E27
+        : dark ? #313131 : #F7F7F8).with-alpha(clamp(surface-alpha + 0.03, 0.78, 1.0));
+
+    out property <color> bg-hover: preset == 1 ? #26324B
+        : preset == 2 ? #202028
+        : preset == 3 ? #434C5E
+        : preset == 4 ? #33225E
+        : preset == 5 ? #203C33
+        : dark ? #3A3A3A : #E8E8EB;
+
+    out property <color> bg-popover: preset == 1 ? #192235
+        : preset == 2 ? #101014
+        : preset == 3 ? #2E3440
+        : preset == 4 ? #1C1234
+        : preset == 5 ? #10201B
+        : dark ? #2B2B2B : #FFFFFF;
+
+    out property <color> bg-modal: preset == 1 ? #151D2F
+        : preset == 2 ? #0D0D11
+        : preset == 3 ? #2E3440
+        : preset == 4 ? #1A1130
+        : preset == 5 ? #0F1E1A
+        : dark ? #242424 : #FFFFFF;
+
+    out property <color> border: is-dark ? #ffffff14 : #00000014;
+    out property <color> border-subtle: is-dark ? #ffffff0a : #0000000b;
+    out property <color> border-strong: is-dark ? #ffffff24 : #00000024;
+
+    out property <color> text-primary: preset == 3 ? #ECEFF4
+        : preset == 4 ? #FAF5FF
+        : preset == 5 ? #ECFDF5
+        : is-dark ? #F5F5F5 : #18181B;
+    out property <color> text-secondary: preset == 3 ? #B4BFD1
+        : preset == 4 ? #C4B5FD
+        : preset == 5 ? #99BEB0
+        : is-dark ? #A3A3A3 : #52525B;
+    out property <color> text-muted: preset == 3 ? #8391A8
+        : preset == 4 ? #9580C9
+        : preset == 5 ? #688D7F
+        : is-dark ? #7A7A7A : #71717A;
+    out property <color> on-accent: is-dark ? #06131A : #FFFFFF;
+
+    out property <color> eco: is-dark ? #34D399 : #059669;
+    out property <color> mod: is-dark ? #FBBF24 : #D97706;
+    out property <color> warn: is-dark ? #F87171 : #DC2626;
+    out property <color> shadow-col: is-dark ? #000000a0 : #00000024;
 }
 
 component StudioSlider inherits Rectangle {
@@ -135,7 +198,7 @@ component StudioSlider inherits Rectangle {
                 width: parent.width;
                 height: 4px;
                 border-radius: 2px;
-                background: Theme.dark ? #ffffff1a : #0f172a18;
+                background: Theme.is-dark ? #ffffff1a : #00000018;
             }
 
             Rectangle {
@@ -153,7 +216,7 @@ component StudioSlider inherits Rectangle {
                 border-radius: self.width / 2;
                 x: clamp(parent.width * root.ratio - self.width / 2, 0px, parent.width - self.width);
                 y: (parent.height - self.height) / 2;
-                background: Theme.dark ? #263148 : #FFFFFF;
+                background: Theme.is-dark ? #3A3A3A : #FFFFFF;
                 border-width: 1px;
                 border-color: slider-ta.has-hover || slider-ta.pressed ? Theme.accent-ui : Theme.border-strong;
                 drop-shadow-blur: 6px;
@@ -308,24 +371,16 @@ component FluentDropdown inherits Rectangle {
 
 component SettingGroupHeader inherits HorizontalLayout {
     in property <string> title;
-    in property <string> subtitle: "";
     alignment: space-between;
-    padding-top: 6px;
+    padding-top: 8px;
     padding-bottom: 2px;
 
-    VerticalLayout {
-        spacing: 2px;
-        Text {
-            text: root.title;
-            color: Theme.text-primary;
-            font-size: 13px;
-            font-weight: 600;
-        }
-        if root.subtitle != "": Text {
-            text: root.subtitle;
-            color: Theme.text-muted;
-            font-size: 11.5px;
-        }
+    Text {
+        text: root.title;
+        color: Theme.text-secondary;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
     }
 
     @children
@@ -333,21 +388,18 @@ component SettingGroupHeader inherits HorizontalLayout {
 
 component SettingCard inherits Rectangle {
     in property <string> label;
-    in property <string> description: "";
     in property <string> icon-path: "";
 
-    min-height: description != "" ? 62px : 54px;
-    border-radius: 11px;
+    height: 54px;
+    border-radius: 10px;
     background: Theme.bg-surface;
     border-width: 1px;
     border-color: Theme.border;
 
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 14px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 12px;
         alignment: space-between;
 
         HorizontalLayout {
@@ -358,15 +410,15 @@ component SettingCard inherits Rectangle {
             if icon-path != "": VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: 32px;
-                    height: 32px;
-                    border-radius: 8px;
+                    width: 30px;
+                    height: 30px;
+                    border-radius: 7px;
                     background: Theme.accent-soft;
                     Path {
                         width: 15px;
                         height: 15px;
-                        x: 8.5px;
-                        y: 8.5px;
+                        x: 7.5px;
+                        y: 7.5px;
                         viewbox-x: 0;
                         viewbox-y: 0;
                         viewbox-width: 24;
@@ -379,24 +431,14 @@ component SettingCard inherits Rectangle {
                 }
             }
 
-            VerticalLayout {
-                alignment: center;
-                spacing: 2px;
+            Text {
+                text: root.label;
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+                overflow: elide;
                 horizontal-stretch: 1;
-                min-width: 0px;
-                Text {
-                    text: root.label;
-                    color: Theme.text-primary;
-                    font-size: 13px;
-                    font-weight: 500;
-                    overflow: elide;
-                }
-                if root.description != "": Text {
-                    text: root.description;
-                    color: Theme.text-muted;
-                    font-size: 11.5px;
-                    overflow: elide;
-                }
             }
         }
 
@@ -407,6 +449,310 @@ component SettingCard inherits Rectangle {
                 @children
             }
         }
+    }
+}
+
+component TooltipIconButton inherits Rectangle {
+    in property <string> path-data;
+    in property <string> tooltip: "";
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> tooltip-left: false;
+    callback clicked();
+
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: active
+        ? Theme.accent-soft
+        : (ta.has-hover ? Theme.bg-hover : Theme.bg-surface);
+    border-width: 1px;
+    border-color: active ? Theme.accent-border : Theme.border;
+
+    Path {
+        width: 15px;
+        height: 15px;
+        x: (parent.width - 15px) / 2;
+        y: (parent.height - 15px) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.path-data;
+        stroke: danger ? Theme.warn : (active ? Theme.accent-ui : Theme.text-primary);
+        stroke-width: 1.8px;
+        fill: transparent;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    if ta.has-hover && root.tooltip != "": Rectangle {
+        x: root.tooltip-left ? (parent.width - self.width) : ((parent.width - self.width) / 2);
+        y: parent.height + 6px;
+        height: 24px;
+        border-radius: 6px;
+        background: Theme.bg-popover;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: Theme.shadow-col;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            Text {
+                text: root.tooltip;
+                color: Theme.text-primary;
+                font-size: 11px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+component SubNavButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-path;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 32px;
+    border-radius: 7px;
+    background: selected ? Theme.accent-soft : (ta.has-hover ? Theme.bg-hover.with-alpha(0.75) : transparent);
+
+    if selected: Rectangle {
+        x: 12px;
+        y: 8px;
+        width: 2.5px;
+        height: 16px;
+        border-radius: 1.25px;
+        background: Theme.accent-ui;
+    }
+
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 10px;
+        spacing: 9px;
+
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            y: 9px;
+            Path {
+                width: 14px;
+                height: 14px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon-path;
+                stroke: selected ? Theme.accent-ui : (ta.has-hover ? Theme.text-primary : Theme.text-muted);
+                stroke-width: 1.8px;
+                fill: transparent;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: selected ? Theme.text-primary : (ta.has-hover ? Theme.text-primary : Theme.text-secondary);
+            font-size: 12px;
+            font-weight: selected ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ThemePreviewCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <color> sw-canvas;
+    in property <color> sw-card;
+    in property <color> sw-accent;
+    in property <color> sw-text;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 108px;
+    border-radius: 11px;
+    background: selected ? Theme.accent-soft : (ta.has-hover ? Theme.bg-hover : Theme.bg-surface);
+    border-width: selected ? 2px : 1px;
+    border-color: selected ? Theme.accent-ui : (ta.has-hover ? Theme.border-strong : Theme.border);
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        // Miniature window swatch preview
+        Rectangle {
+            height: 52px;
+            border-radius: 7px;
+            background: root.sw-canvas;
+            border-width: 1px;
+            border-color: #ffffff1c;
+            clip: true;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 34%;
+                height: 100%;
+                background: root.sw-card;
+            }
+            Rectangle {
+                x: 8px;
+                y: 12px;
+                width: 22%;
+                height: 5px;
+                border-radius: 2.5px;
+                background: root.sw-accent;
+            }
+            Rectangle {
+                x: 8px;
+                y: 23px;
+                width: 18%;
+                height: 4px;
+                border-radius: 2px;
+                background: root.sw-text.with-alpha(0.35);
+            }
+            Rectangle {
+                x: parent.width * 0.42;
+                y: 10px;
+                width: 50%;
+                height: 14px;
+                border-radius: 4px;
+                background: root.sw-card;
+            }
+            Rectangle {
+                x: parent.width * 0.42;
+                y: 29px;
+                width: 34%;
+                height: 13px;
+                border-radius: 4px;
+                background: root.sw-accent.with-alpha(0.3);
+                border-width: 1px;
+                border-color: root.sw-accent;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: space-between;
+            VerticalLayout {
+                spacing: 1px;
+                Text { text: root.title; color: Theme.text-primary; font-size: 12px; font-weight: 600; overflow: elide; }
+                Text { text: root.subtitle; color: Theme.text-muted; font-size: 10px; overflow: elide; }
+            }
+            if selected: Rectangle {
+                width: 18px;
+                height: 18px;
+                y: 4px;
+                border-radius: 9px;
+                background: Theme.accent-ui;
+                Path {
+                    width: 10px;
+                    height: 10px;
+                    x: 4px;
+                    y: 4px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M5 13l4 4L19 7";
+                    stroke: Theme.on-accent;
+                    stroke-width: 2.5px;
+                    fill: transparent;
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component LinkCardRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value-text;
+    in property <string> icon-path;
+    callback clicked();
+
+    height: 46px;
+    border-radius: 9px;
+    background: ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.accent-border : Theme.border;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: 10px;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                y: 10px;
+                border-radius: 6px;
+                background: Theme.accent-soft;
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    x: 6px;
+                    y: 6px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: root.icon-path;
+                    stroke: Theme.accent-ui;
+                    stroke-width: 1.8px;
+                    fill: transparent;
+                }
+            }
+            Text { text: root.label; color: Theme.text-primary; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: root.value-text; color: Theme.accent-ui; font-size: 11.5px; vertical-alignment: center; overflow: elide; }
+            Rectangle {
+                width: 13px;
+                height: 13px;
+                y: 16.5px;
+                Path {
+                    width: 13px;
+                    height: 13px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6 M15 3h6v6 M10 14L21 3";
+                    stroke: Theme.text-muted;
+                    stroke-width: 1.8px;
+                    fill: transparent;
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -512,6 +858,8 @@ component NavButton inherits Rectangle {
     in property <string> badge: "";
     in property <bool> selected: false;
     in property <bool> show-dot: false;
+    in property <bool> expandable: false;
+    in property <bool> expanded: false;
     callback clicked();
 
     height: 38px;
@@ -576,6 +924,24 @@ component NavButton inherits Rectangle {
                     font-weight: 600;
                     vertical-alignment: center;
                 }
+            }
+        }
+
+        if expandable: Rectangle {
+            width: 12px;
+            height: 12px;
+            y: 13px;
+            Path {
+                width: 12px;
+                height: 12px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.expanded ? "M18 15l-6-6-6 6" : "M6 9l6 6 6-6";
+                stroke: Theme.text-muted;
+                stroke-width: 2px;
+                fill: transparent;
             }
         }
 
@@ -937,22 +1303,52 @@ component WallpaperCard inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "LivelyDreams";
-    icon: @image-url("../../../assets/icons/icon-256.png");
-    preferred-width: 1200px;
+    icon: root.active-app-icon;
+    preferred-width: 1220px;
     preferred-height: 760px;
-    min-width: 940px;
+    min-width: 960px;
     min-height: 620px;
     background: Theme.bg-canvas;
 
-    // Theme & Navigation (3 Clean Views: 0 = Wallpapers, 1 = Settings, 2 = About)
+    // Theme, Glass & Icon State
+    // active-nav: 0 = Wallpapers, 1 = Settings, 2 = Themes, 3 = About
     in-out property <bool> dark-theme <=> Theme.dark;
+    in-out property <int> theme-preset <=> Theme.preset;
+    in-out property <float> surface-alpha <=> Theme.surface-alpha;
+    in-out property <int> surface-opacity-pct: 92;
+    in-out property <int> backdrop-mode-index: 0; // 0=Mica, 1=Acrylic, 2=Mica Alt, 3=Solid
+    in-out property <int> app-icon-index: 0;      // 0=Aurora, 1=Ocean, 2=Emerald, 3=Sunset, 4=Synthwave, 5=Obsidian
     in-out property <color> accent-color <=> Theme.accent;
     in-out property <int> active-nav: 0;
+    in-out property <bool> settings-expanded: false;
     in-out property <int> settings-tab: 0;
     in-out property <string> app-version: "v0.4.0";
     in-out property <string> install-path: "";
+    in-out property <string> active-wp-label: "";
     in-out property <string> status-toast: "";
+    in-out property <bool> toast-is-error: false;
+    in-out property <bool> toast-hovered: false;
     in-out property <string> competing-app: "";
+
+    // Top-of-window Library Migration Progress Banner (Async, never freezes UI!)
+    in-out property <bool> library-move-busy: false;
+    in-out property <float> library-move-progress: 0.0;
+    in-out property <string> library-move-status: "";
+
+    // Store & Links Metadata
+    in-out property <bool> is-store-build: false;
+
+    out property <image> active-app-icon: root.app-icon-index == 1
+        ? @image-url("../../../assets/icons/themes/ocean-128.png")
+        : root.app-icon-index == 2
+            ? @image-url("../../../assets/icons/themes/emerald-128.png")
+            : root.app-icon-index == 3
+                ? @image-url("../../../assets/icons/themes/sunset-128.png")
+                : root.app-icon-index == 4
+                    ? @image-url("../../../assets/icons/themes/synthwave-128.png")
+                    : root.app-icon-index == 5
+                        ? @image-url("../../../assets/icons/themes/obsidian-128.png")
+                        : @image-url("../../../assets/icons/themes/aurora-128.png");
 
     // Live Engine Telemetry (Real OS RAM / CPU / PDH GPU %)
     in-out property <bool> engine-running: true;
@@ -1067,11 +1463,18 @@ export component AppWindow inherits Window {
     in-out property <length> picker-anchor-w: 204px;
     in-out property <length> picker-anchor-h: 34px;
 
-    // Callbacks — Global & Wallpapers
+    // Callbacks — Global, Themes & Wallpapers
     callback toggle-pause();
     callback stop-wallpaper();
     callback toggle-theme();
+    callback select-theme-mode(bool);
+    callback select-theme-preset(int);
+    callback select-backdrop-mode(int);
+    callback update-surface-opacity(int);
+    callback select-app-icon(int);
     callback select-accent(color);
+    callback dismiss-toast();
+    callback set-toast-hovered(bool);
     callback cycle-active-monitor();
     callback set-wp-filter(int);
     callback search-wallpapers(string);
@@ -1096,11 +1499,10 @@ export component AppWindow inherits Window {
     callback trigger-lively-prop-button(string);
     callback open-lively-prop-dropdown(string, length, length, length, length);
 
-    // Callbacks — Import & Video Optimizer Wizard
+    // Callbacks — Streamlined Import & Video Optimizer Wizard
     callback open-import-modal();
     callback browse-import-file();
-    callback browse-import-folder();
-    callback import-collection-folder();
+    callback browse-import-web-folder();
     callback start-import-or-optimize();
 
     // Callbacks — Settings & Storage
@@ -1171,10 +1573,9 @@ export component AppWindow inherits Window {
 
         // ==================== LEFT NAVIGATION RAIL ====================
         Rectangle {
-            width: 212px;
+            width: 222px;
             background: Theme.bg-rail;
 
-            // Subtle 1px right divider
             Rectangle {
                 x: parent.width - 1px;
                 y: 0px;
@@ -1185,9 +1586,9 @@ export component AppWindow inherits Window {
 
             VerticalLayout {
                 padding: 12px;
-                spacing: 6px;
+                spacing: 4px;
 
-                // Unified Brand Identity with Crisp App Icon
+                // Brand Identity with Active Custom App Icon
                 HorizontalLayout {
                     padding-left: 6px;
                     padding-top: 4px;
@@ -1195,7 +1596,7 @@ export component AppWindow inherits Window {
                     spacing: 10px;
 
                     Image {
-                        source: @image-url("../../../assets/icons/icon-64.png");
+                        source: root.active-app-icon;
                         width: 32px;
                         height: 32px;
                         image-fit: contain;
@@ -1209,7 +1610,7 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // 3 Primary Navigation Items
+                // 0. Wallpapers
                 NavButton {
                     label: "Wallpapers";
                     icon-path: "M3 5h18v14H3z M8.5 10.5a1.5 1.5 0 1 0 0-.01 M21 16l-5-5-6 6-2-2-5 4";
@@ -1222,22 +1623,77 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // 1. Expandable Settings Tree (Expands directly inside the left sidebar!)
                 NavButton {
                     label: "Settings";
                     icon-path: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
-                    selected: root.active-nav == 1;
+                    selected: root.active-nav == 1 && !root.settings-expanded;
+                    expandable: true;
+                    expanded: root.settings-expanded;
                     clicked => {
                         root.picker-open = false;
                         root.ctx-menu-open = false;
-                        root.active-nav = 1;
+                        if (root.active-nav == 1) {
+                            root.settings-expanded = !root.settings-expanded;
+                        } else {
+                            root.active-nav = 1;
+                            root.settings-expanded = true;
+                        }
                     }
                 }
 
+                if root.settings-expanded: VerticalLayout {
+                    spacing: 2px;
+                    padding-top: 2px;
+                    padding-bottom: 4px;
+
+                    SubNavButton {
+                        label: "General";
+                        icon-path: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6";
+                        selected: root.active-nav == 1 && root.settings-tab == 0;
+                        clicked => {
+                            root.picker-open = false;
+                            root.active-nav = 1;
+                            root.settings-tab = 0;
+                        }
+                    }
+                    SubNavButton {
+                        label: "Performance";
+                        icon-path: "M13 2L3 14h9l-1 8 10-12h-9l1-8z";
+                        selected: root.active-nav == 1 && root.settings-tab == 1;
+                        clicked => {
+                            root.picker-open = false;
+                            root.active-nav = 1;
+                            root.settings-tab = 1;
+                        }
+                    }
+                    SubNavButton {
+                        label: "Playback";
+                        icon-path: "M5 3l14 9-14 9V3z";
+                        selected: root.active-nav == 1 && root.settings-tab == 2;
+                        clicked => {
+                            root.picker-open = false;
+                            root.active-nav = 1;
+                            root.settings-tab = 2;
+                        }
+                    }
+                    SubNavButton {
+                        label: "Displays & Storage";
+                        icon-path: "M2 4h20v14H2z M8 21h8 M12 18v3";
+                        selected: root.active-nav == 1 && root.settings-tab == 3;
+                        clicked => {
+                            root.picker-open = false;
+                            root.active-nav = 1;
+                            root.settings-tab = 3;
+                        }
+                    }
+                }
+
+                // 2. Themes Studio (Right below Settings!)
                 NavButton {
-                    label: "About";
-                    icon-path: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01";
+                    label: "Themes";
+                    icon-path: "M12 2a10 10 0 1 0 0 20 2 2 0 0 0 2-2v-1a2 2 0 0 1 2-2h1a5 5 0 0 0 5-5A10 10 0 0 0 12 2z M7.5 10.5a1 1 0 1 0 0-.01 M10.5 7.5a1 1 0 1 0 0-.01 M15.5 7.5a1 1 0 1 0 0-.01";
                     selected: root.active-nav == 2;
-                    show-dot: root.update-available;
                     clicked => {
                         root.picker-open = false;
                         root.ctx-menu-open = false;
@@ -1245,19 +1701,32 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // 3. About
+                NavButton {
+                    label: "About";
+                    icon-path: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01";
+                    selected: root.active-nav == 3;
+                    show-dot: root.update-available && !root.is-store-build;
+                    clicked => {
+                        root.picker-open = false;
+                        root.ctx-menu-open = false;
+                        root.active-nav = 3;
+                    }
+                }
+
                 Rectangle { vertical-stretch: 1; }
 
-                // Polished Sidebar Engine Telemetry Card
+                // Compact Live Engine Telemetry Card
                 Rectangle {
-                    border-radius: 12px;
+                    border-radius: 11px;
                     background: stat-ta.has-hover ? Theme.bg-hover : Theme.bg-surface;
                     border-width: 1px;
                     border-color: stat-ta.has-hover ? Theme.accent-border : Theme.border;
-                    height: 98px;
+                    height: 94px;
 
                     VerticalLayout {
                         padding: 11px;
-                        spacing: 8px;
+                        spacing: 7px;
 
                         HorizontalLayout {
                             alignment: space-between;
@@ -1288,7 +1757,7 @@ export component AppWindow inherits Window {
                         Rectangle { height: 1px; background: Theme.border-subtle; }
 
                         HorizontalLayout {
-                            spacing: 8px;
+                            spacing: 6px;
                             VerticalLayout {
                                 horizontal-stretch: 1;
                                 spacing: 1px;
@@ -1316,6 +1785,7 @@ export component AppWindow inherits Window {
                             root.picker-open = false;
                             root.ctx-menu-open = false;
                             root.active-nav = 1;
+                            root.settings-expanded = true;
                             root.settings-tab = 1;
                         }
                     }
@@ -1330,7 +1800,58 @@ export component AppWindow inherits Window {
             min-height: 0px;
             spacing: 0px;
 
-            // Modern Top Header Bar
+            // Async Library Migration Animated Top Progress Banner (Non-blocking!)
+            if root.library-move-busy: Rectangle {
+                height: 40px;
+                background: Theme.accent-soft;
+                border-width: 0px;
+                VerticalLayout {
+                    spacing: 0px;
+                    HorizontalLayout {
+                        padding-left: 24px;
+                        padding-right: 20px;
+                        height: 36px;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                y: 14px;
+                                border-radius: 4px;
+                                background: Theme.accent-ui;
+                            }
+                            Text {
+                                text: root.library-move-status != "" ? root.library-move-status : "Moving wallpaper library...";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        Text {
+                            text: round(clamp(root.library-move-progress, 0.0, 1.0) * 100.0) + "%";
+                            color: Theme.accent-ui;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle {
+                        height: 4px;
+                        background: Theme.bg-elevated;
+                        Rectangle {
+                            width: parent.width * clamp(root.library-move-progress, 0.03, 1.0);
+                            height: 100%;
+                            background: Theme.accent-ui;
+                            animate width { duration: 160ms; easing: ease-out; }
+                        }
+                    }
+                }
+            }
+
+            // Modern Top Header Bar (Clean Iconified Controls with Tooltips!)
             Rectangle {
                 height: 58px;
                 background: Theme.bg-canvas;
@@ -1346,7 +1867,16 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
 
                         Text {
-                            text: root.active-nav == 0 ? "Wallpapers" : root.active-nav == 1 ? "Settings" : "About";
+                            text: root.active-nav == 0
+                                ? "Wallpapers"
+                                : root.active-nav == 1
+                                    ? (root.settings-tab == 0 ? "General"
+                                        : root.settings-tab == 1 ? "Performance"
+                                        : root.settings-tab == 2 ? "Playback"
+                                        : "Displays & Storage")
+                                    : root.active-nav == 2
+                                        ? "Themes"
+                                        : "About";
                             color: Theme.text-primary;
                             font-size: 19px;
                             font-weight: 700;
@@ -1354,7 +1884,7 @@ export component AppWindow inherits Window {
                         }
 
                         if root.active-nav == 0: Rectangle {
-                            width: 240px;
+                            width: 236px;
                             height: 32px;
                             y: 13px;
                             border-radius: 8px;
@@ -1385,7 +1915,7 @@ export component AppWindow inherits Window {
                                 LineEdit {
                                     horizontal-stretch: 1;
                                     height: 100%;
-                                    placeholder-text: "Search wallpapers...";
+                                    placeholder-text: "Search library...";
                                     text <=> root.wp-search;
                                     edited(txt) => { root.search-wallpapers(txt); }
                                 }
@@ -1401,25 +1931,35 @@ export component AppWindow inherits Window {
                     }
 
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: 7px;
                         alignment: end;
 
-                        if root.status-toast != "": Rectangle {
+                        if root.active-wp-label != "": Rectangle {
                             height: 28px;
                             y: 15px;
                             border-radius: 14px;
-                            background: Theme.accent-soft;
+                            background: Theme.bg-surface;
                             border-width: 1px;
-                            border-color: Theme.accent-border;
+                            border-color: Theme.border;
                             HorizontalLayout {
-                                padding-left: 11px;
-                                padding-right: 11px;
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 6px;
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    y: 11px;
+                                    border-radius: 3px;
+                                    background: root.engine-paused ? Theme.mod : Theme.eco;
+                                }
                                 Text {
-                                    text: root.status-toast;
-                                    color: Theme.accent-ui;
+                                    text: root.active-wp-label;
+                                    color: Theme.text-secondary;
                                     font-size: 11.5px;
-                                    font-weight: 600;
+                                    font-weight: 500;
                                     vertical-alignment: center;
+                                    max-width: 170px;
+                                    overflow: elide;
                                 }
                             }
                         }
@@ -1431,23 +1971,29 @@ export component AppWindow inherits Window {
                             clicked => { root.open-import-modal(); }
                         }
 
-                        if root.has-active-live-wp: ActionButton {
+                        if root.has-active-live-wp: TooltipIconButton {
                             y: 13px;
-                            label: root.engine-paused ? "Resume" : "Pause";
-                            active-outline: root.engine-paused;
+                            active: root.engine-paused;
+                            tooltip: root.engine-paused ? "Resume Wallpaper" : "Pause Wallpaper";
+                            path-data: root.engine-paused
+                                ? "M6 4l14 8-14 8V4z"
+                                : "M6 4h4v16H6z M14 4h4v16h-4z";
                             clicked => { root.toggle-pause(); }
                         }
 
-                        if root.has-active-live-wp: ActionButton {
+                        if root.has-active-live-wp: TooltipIconButton {
                             y: 13px;
-                            label: "Clear";
+                            tooltip: "Clear Wallpaper";
+                            tooltip-left: root.theme-preset != 0;
+                            path-data: "M5 5h14v14H5z";
                             clicked => { root.stop-wallpaper(); }
                         }
 
-                        IconButton {
-                            y: 15px;
-                            width: 30px;
-                            height: 30px;
+                        // Automatically hidden when any Additional Theme (preset != 0) is active!
+                        if root.theme-preset == 0: TooltipIconButton {
+                            y: 13px;
+                            tooltip: root.dark-theme ? "Switch to Light Mode" : "Switch to Dark Mode";
+                            tooltip-left: true;
                             path-data: root.dark-theme
                                 ? "M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"
                                 : "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z";
@@ -1499,15 +2045,18 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 6px;
-                        ActionButton {
-                            label: root.preview-paused ? "Resume Previews" : "Pause Previews";
-                            active-outline: root.preview-paused;
-                            subtle: !root.preview-paused;
+                        TooltipIconButton {
+                            active: root.preview-paused;
+                            tooltip: root.preview-paused ? "Resume Hover Previews" : "Pause Hover Previews";
+                            path-data: root.preview-paused
+                                ? "M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24M1 1l22 22"
+                                : "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z";
                             clicked => { root.toggle-preview-paused(); }
                         }
-                        ActionButton {
-                            label: "Rescan";
-                            subtle: true;
+                        TooltipIconButton {
+                            tooltip: "Refresh Library";
+                            tooltip-left: true;
+                            path-data: "M23 4v6h-6 M1 20v-6h6 M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15";
                             clicked => { root.rescan-library(); }
                         }
                     }
@@ -1545,19 +2094,15 @@ export component AppWindow inherits Window {
                             alignment: center;
                             spacing: 10px;
                             if root.wp-total-count == 0: ActionButton {
-                                label: "+ Import File";
+                                label: "+ Import Wallpaper";
                                 primary: true;
                                 clicked => { root.open-import-modal(); }
                             }
                             if root.wp-total-count == 0: ActionButton {
-                                label: "+ Import Folder";
-                                active-outline: true;
-                                clicked => { root.import-collection-folder(); }
-                            }
-                            if root.wp-total-count == 0: ActionButton {
-                                label: "Library Settings";
+                                label: "Storage Settings";
                                 clicked => {
                                     root.active-nav = 1;
+                                    root.settings-expanded = true;
                                     root.settings-tab = 3;
                                 }
                             }
@@ -1643,74 +2188,33 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ==================== VIEW 1: SETTINGS (WINDOWS 11 GROUPED CARDS) ====================
+            // ==================== VIEW 1: SETTINGS (SIDEBAR-DRIVEN, ZERO-CAPTION FLUENT CARDS) ====================
             if root.active-nav == 1: VerticalLayout {
                 vertical-stretch: 1;
                 min-height: 0px;
                 padding-left: 24px;
                 padding-right: 24px;
                 padding-bottom: 18px;
-                spacing: 14px;
-
-                // Segmented Win11 Tab Strip
-                Rectangle {
-                    height: 40px;
-                    border-radius: 10px;
-                    background: Theme.bg-surface;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    HorizontalLayout {
-                        padding: 4px;
-                        spacing: 4px;
-                        for tab[tidx] in ["General", "Performance", "Wallpaper", "Display & Storage"]: Rectangle {
-                            horizontal-stretch: 1;
-                            border-radius: 7px;
-                            background: root.settings-tab == tidx
-                                ? Theme.accent-soft
-                                : (tab-ta.has-hover ? Theme.bg-hover : transparent);
-                            border-width: root.settings-tab == tidx ? 1px : 0px;
-                            border-color: Theme.accent-border;
-                            Text {
-                                text: tab;
-                                color: root.settings-tab == tidx ? Theme.accent-ui : Theme.text-secondary;
-                                font-size: 12.5px;
-                                font-weight: root.settings-tab == tidx ? 600 : 500;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                            tab-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.picker-open = false;
-                                    root.settings-tab = tidx;
-                                }
-                            }
-                        }
-                    }
-                }
+                spacing: 10px;
 
                 ScrollView {
                     vertical-stretch: 1;
                     min-height: 0px;
                     VerticalLayout {
                         alignment: start;
-                        spacing: 10px;
+                        spacing: 8px;
                         padding-right: 8px;
                         padding-bottom: 24px;
 
                         // TAB 0: GENERAL
                         if root.settings-tab == 0: VerticalLayout {
                             alignment: start;
-                            spacing: 10px;
+                            spacing: 8px;
 
-                            SettingGroupHeader {
-                                title: "Startup & System Integration";
-                                subtitle: "Control background engine launch and tray presence";
-                            }
+                            SettingGroupHeader { title: "System & Startup"; }
 
                             SettingCard {
-                                label: "Start with Windows";
-                                description: "Launch the lightweight background engine automatically when you sign in.";
+                                label: "Launch Engine on Windows Sign-In";
                                 icon-path: "M5 3l14 9-14 9V3z";
                                 ToggleSwitch {
                                     checked <=> root.start-with-windows;
@@ -1719,8 +2223,7 @@ export component AppWindow inherits Window {
                             }
 
                             SettingCard {
-                                label: "System Tray Icon";
-                                description: "Keep quick pause, profile, and memory controls in the Windows notification area.";
+                                label: "Show System Tray Icon";
                                 icon-path: "M4 6h16v12H4z M4 14h16";
                                 ToggleSwitch {
                                     checked <=> root.show-tray-icon;
@@ -1729,8 +2232,7 @@ export component AppWindow inherits Window {
                             }
 
                             SettingCard {
-                                label: "Exit UI to 0 MB on Close";
-                                description: "Close the studio window completely while the background engine keeps playing your wallpaper.";
+                                label: "Exit Studio to 0 MB RAM on Close";
                                 icon-path: "M18.36 6.64a9 9 0 1 1-12.73 0 M12 2v10";
                                 ToggleSwitch {
                                     checked <=> root.exit-zero-mb;
@@ -1738,56 +2240,17 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            SettingGroupHeader {
-                                title: "Appearance & Rendering";
-                                subtitle: "Customize theme, Windows accent highlights, and UI renderer";
-                            }
+                            SettingGroupHeader { title: "Personalization Shortcut"; }
 
                             SettingCard {
-                                label: "Appearance";
-                                description: "Switch between Windows 11 Dark and Light palettes across window chrome and surfaces.";
-                                icon-path: "M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-5.4-5.4c0-1.81.89-3.42 2.26-4.4C12.92 3.04 12.46 3 12 3z";
-                                FluentDropdown {
-                                    value-label: root.dark-theme ? "Dark" : "Light";
-                                    is-open: root.picker-open && root.picker-target == "theme";
-                                    open-picker(ax, ay, aw, ah) => {
-                                        root.open-dropdown-at("theme", "Appearance", ["Dark", "Light"], root.dark-theme ? 0 : 1, ax, ay, aw, ah);
-                                    }
-                                }
-                            }
-
-                            SettingCard {
-                                label: "Accent Color";
-                                description: "Drives active tabs, toggles, buttons, focus rings, and selection highlights.";
+                                label: "Themes, Glass Transparency & App Icon";
                                 icon-path: "M12 2a10 10 0 1 0 0 20 2 2 0 0 0 2-2v-1a2 2 0 0 1 2-2h1a5 5 0 0 0 5-5A10 10 0 0 0 12 2z";
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    for c in [#38BDF8, #34D399, #818CF8, #A78BFA, #FBBF24, #FB7185]: Rectangle {
-                                        width: 24px;
-                                        height: 24px;
-                                        border-radius: 12px;
-                                        background: c;
-                                        border-width: root.accent-color == c ? 2.5px : 1px;
-                                        border-color: root.accent-color == c ? Theme.text-primary : #ffffff38;
-                                        TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => { root.select-accent(c); }
-                                        }
-                                    }
-                                }
-                            }
-
-                            SettingCard {
-                                label: "UI Renderer";
-                                description: "Adaptive & Software modes keep the settings window at 0% GPU while idle.";
-                                icon-path: "M4 4h16v16H4z M9 9h6v6H9z";
-                                FluentDropdown {
-                                    value-label: root.studio-renderer-index == 0 ? "Adaptive (0% GPU)" : root.studio-renderer-index == 1 ? "Software (0% GPU)" : "Hardware";
-                                    is-open: root.picker-open && root.picker-target == "studio-renderer";
-                                    open-picker(ax, ay, aw, ah) => {
-                                        root.open-dropdown-at("studio-renderer", "UI Renderer", [
-                                            "Adaptive (0% GPU)", "Software (0% GPU)", "Hardware"
-                                        ], root.studio-renderer-index, ax, ay, aw, ah);
+                                ActionButton {
+                                    label: "Open Themes Studio";
+                                    active-outline: true;
+                                    clicked => {
+                                        root.picker-open = false;
+                                        root.active-nav = 2;
                                     }
                                 }
                             }
@@ -1796,11 +2259,10 @@ export component AppWindow inherits Window {
                         // TAB 1: PERFORMANCE
                         if root.settings-tab == 1: VerticalLayout {
                             alignment: start;
-                            spacing: 10px;
+                            spacing: 8px;
 
                             SettingGroupHeader {
-                                title: "Auto-Pause & Power Rules";
-                                subtitle: "Automatically suspend GPU rendering when the desktop is covered or on battery";
+                                title: "Auto-Pause & Power";
                                 ActionButton {
                                     label: "Reset Defaults";
                                     clicked => { root.reset-performance-defaults(); }
@@ -1809,7 +2271,6 @@ export component AppWindow inherits Window {
 
                             SettingCard {
                                 label: "Fullscreen Application";
-                                description: "Pause wallpaper rendering immediately when games or fullscreen videos take over.";
                                 icon-path: "M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3";
                                 FluentDropdown {
                                     value-label: root.fullscreen-action-index == 0 ? "Pause" : "Keep Running";
@@ -1823,14 +2284,13 @@ export component AppWindow inherits Window {
                             }
 
                             SettingCard {
-                                label: "Focused Application";
-                                description: "Recommended: Pause when maximized so hidden wallpapers use 0% GPU while working.";
+                                label: "Focused Window";
                                 icon-path: "M3 5h18v14H3z M3 9h18";
                                 FluentDropdown {
                                     value-label: root.focused-action-index == 0 ? "Keep Running" : root.focused-action-index == 1 ? "Pause when Maximized" : "Pause";
                                     is-open: root.picker-open && root.picker-target == "focused-action";
                                     open-picker(ax, ay, aw, ah) => {
-                                        root.open-dropdown-at("focused-action", "Focused Application", [
+                                        root.open-dropdown-at("focused-action", "Focused Window", [
                                             "Keep Running", "Pause when Maximized", "Pause"
                                         ], root.focused-action-index, ax, ay, aw, ah);
                                     }
@@ -1839,7 +2299,6 @@ export component AppWindow inherits Window {
 
                             SettingCard {
                                 label: "On Battery Power";
-                                description: "Throttle or suspend playback automatically when unplugged.";
                                 icon-path: "M2 8h16v8H2z M20 10v4";
                                 FluentDropdown {
                                     value-label: root.battery-action-index == 0 ? "Pause & Release" : root.battery-action-index == 1 ? "Throttle 15 FPS" : "Keep Playing";
@@ -1852,20 +2311,16 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            SettingGroupHeader {
-                                title: "Decoding & Frame Pacing";
-                                subtitle: "Cap video resolution and frame rate to keep GPU usage minimal";
-                            }
+                            SettingGroupHeader { title: "Decoding & Frame Pacing"; }
 
                             SettingCard {
-                                label: "Video GPU Resolution Cap";
-                                description: "Downscale 4K videos via the fixed-function Media Engine to save shader bandwidth.";
+                                label: "Video Resolution Cap";
                                 icon-path: "M2 6h20v12H2z M10 10l5 2-5 2z";
                                 FluentDropdown {
                                     value-label: root.video-res-cap-index == 0 ? "Match Display (1080p)" : root.video-res-cap-index == 1 ? "Eco (720p)" : "Original Native";
                                     is-open: root.picker-open && root.picker-target == "video-res-cap";
                                     open-picker(ax, ay, aw, ah) => {
-                                        root.open-dropdown-at("video-res-cap", "Video GPU Resolution Cap", [
+                                        root.open-dropdown-at("video-res-cap", "Video Resolution Cap", [
                                             "Match Display (1080p)", "Eco (720p)", "Original Native"
                                         ], root.video-res-cap-index, ax, ay, aw, ah);
                                     }
@@ -1874,7 +2329,6 @@ export component AppWindow inherits Window {
 
                             SettingCard {
                                 label: "Global FPS Limit";
-                                description: "Hard frame presentation cap applied to video, shader, and WebView2 wallpapers.";
                                 icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M12 6v6l4 2";
                                 FluentDropdown {
                                     value-label: root.global-fps-index == 0 ? "15 FPS" : root.global-fps-index == 1 ? "24 FPS" : root.global-fps-index == 2 ? "30 FPS" : "60 FPS";
@@ -1889,7 +2343,6 @@ export component AppWindow inherits Window {
 
                             SettingCard {
                                 label: "Hardware Video Decoding (DXVA)";
-                                description: "Decode videos directly on the GPU Media Engine with zero CPU readback.";
                                 icon-path: "M4 7h16v10H4z M9 11h6";
                                 ToggleSwitch {
                                     checked <=> root.hardware-video-decode;
@@ -1897,22 +2350,36 @@ export component AppWindow inherits Window {
                                 }
                             }
 
+                            SettingCard {
+                                label: "Studio Window Rendering";
+                                icon-path: "M4 4h16v16H4z M9 9h6v6H9z";
+                                FluentDropdown {
+                                    value-label: root.studio-renderer-index == 0 ? "Adaptive (0% GPU)" : root.studio-renderer-index == 1 ? "Software (0% GPU)" : "Hardware GPU";
+                                    is-open: root.picker-open && root.picker-target == "studio-renderer";
+                                    open-picker(ax, ay, aw, ah) => {
+                                        root.open-dropdown-at("studio-renderer", "Studio Window Rendering", [
+                                            "Adaptive (0% GPU)", "Software (0% GPU)", "Hardware GPU"
+                                        ], root.studio-renderer-index, ax, ay, aw, ah);
+                                    }
+                                }
+                            }
+
                             // Collapsible Live Resource & Component Monitor
                             Rectangle {
-                                border-radius: 12px;
+                                border-radius: 10px;
                                 background: Theme.bg-surface;
                                 border-width: 1px;
                                 border-color: Theme.border;
 
                                 VerticalLayout {
-                                    padding: 16px;
-                                    spacing: 12px;
+                                    padding: 14px;
+                                    spacing: 10px;
 
                                     HorizontalLayout {
                                         alignment: space-between;
                                         HorizontalLayout {
                                             spacing: 10px;
-                                            Text { text: "Live Resource Monitor"; color: Theme.text-primary; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                                            Text { text: "Live Resource Monitor"; color: Theme.text-primary; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                                             Rectangle {
                                                 height: 22px;
                                                 y: 5px;
@@ -1939,10 +2406,10 @@ export component AppWindow inherits Window {
                                     }
 
                                     if root.perf-monitor-expanded: VerticalLayout {
-                                        spacing: 10px;
+                                        spacing: 8px;
 
                                         HorizontalLayout {
-                                            spacing: 10px;
+                                            spacing: 8px;
                                             for stat in [
                                                 { title: "Private RAM", val: root.ram-private-label, col: Theme.eco },
                                                 { title: "Engine CPU", val: root.cpu-label, col: Theme.accent-ui },
@@ -1950,23 +2417,23 @@ export component AppWindow inherits Window {
                                                 { title: "System GPU", val: root.sys-gpu-label, col: Theme.text-primary },
                                             ]: Rectangle {
                                                 horizontal-stretch: 1;
-                                                height: 62px;
-                                                border-radius: 10px;
+                                                height: 58px;
+                                                border-radius: 9px;
                                                 background: Theme.bg-elevated;
                                                 border-width: 1px;
                                                 border-color: Theme.border;
                                                 VerticalLayout {
-                                                    padding: 10px;
-                                                    spacing: 3px;
+                                                    padding: 9px;
+                                                    spacing: 2px;
                                                     Text { text: stat.title; color: Theme.text-muted; font-size: 10.5px; font-weight: 500; }
-                                                    Text { text: stat.val; color: stat.col; font-size: 16px; font-weight: 700; }
+                                                    Text { text: stat.val; color: stat.col; font-size: 15.5px; font-weight: 700; }
                                                 }
                                             }
                                         }
 
                                         for comp in root.component-rows: Rectangle {
-                                            height: 36px;
-                                            border-radius: 8px;
+                                            height: 34px;
+                                            border-radius: 7px;
                                             background: Theme.bg-elevated;
                                             HorizontalLayout {
                                                 padding-left: 12px;
@@ -1975,7 +2442,7 @@ export component AppWindow inherits Window {
                                                 Text { text: comp.name; color: Theme.text-primary; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
                                                 Text { text: comp.ram; color: Theme.text-secondary; font-size: 11.5px; width: 64px; horizontal-alignment: right; vertical-alignment: center; }
                                                 Text { text: comp.cpu; color: Theme.text-secondary; font-size: 11.5px; width: 48px; horizontal-alignment: right; vertical-alignment: center; }
-                                                Text { text: comp.state; color: Theme.accent-ui; font-size: 11px; font-weight: 600; width: 148px; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                                Text { text: comp.state; color: Theme.accent-ui; font-size: 11px; font-weight: 600; width: 158px; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
                                             }
                                         }
                                     }
@@ -1983,19 +2450,15 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // TAB 2: WALLPAPER
+                        // TAB 2: PLAYBACK
                         if root.settings-tab == 2: VerticalLayout {
                             alignment: start;
-                            spacing: 10px;
+                            spacing: 8px;
 
-                            SettingGroupHeader {
-                                title: "Playback & Interaction";
-                                subtitle: "Default scaling, mouse forwarding, audio, and screen-lock behavior";
-                            }
+                            SettingGroupHeader { title: "Wallpaper Playback"; }
 
                             SettingCard {
                                 label: "Default Fit Mode";
-                                description: "How newly applied wallpapers fill displays with different aspect ratios.";
                                 icon-path: "M4 4h16v16H4z M8 8h8v8H8z";
                                 FluentDropdown {
                                     value-label: root.default-fit-index == 0 ? "Uniform Fill" : root.default-fit-index == 1 ? "Uniform Fit" : root.default-fit-index == 2 ? "Stretch" : "Center";
@@ -2010,7 +2473,6 @@ export component AppWindow inherits Window {
 
                             SettingCard {
                                 label: "Interactive Web Input";
-                                description: "Forward desktop cursor movement and clicks to interactive WebGL/HTML scenes.";
                                 icon-path: "M5 3l14 9-7 1-3 7z";
                                 FluentDropdown {
                                     value-label: root.web-input-index == 0 ? "Mouse & Click" : "Off";
@@ -2024,18 +2486,17 @@ export component AppWindow inherits Window {
                             }
 
                             Rectangle {
-                                border-radius: 11px;
+                                border-radius: 10px;
                                 background: Theme.bg-surface;
                                 border-width: 1px;
                                 border-color: Theme.border;
                                 VerticalLayout {
-                                    padding-left: 16px;
-                                    padding-right: 16px;
-                                    padding-top: 12px;
-                                    padding-bottom: 12px;
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    padding-top: 10px;
+                                    padding-bottom: 10px;
                                     StudioSlider {
                                         label: "Global Master Volume";
-                                        description: "Set to 0% to keep all wallpapers muted by default.";
                                         value-text: root.global-volume == 0 ? "Muted" : (root.global-volume + "%");
                                         minimum: 0;
                                         maximum: 100;
@@ -2050,7 +2511,6 @@ export component AppWindow inherits Window {
 
                             SettingCard {
                                 label: "WebView2 Disk Cache";
-                                description: "Keep disabled for minimal disk footprint; enable to speed up heavy web scenes.";
                                 icon-path: "M4 6h16v12H4z M8 10h8";
                                 ToggleSwitch {
                                     checked <=> root.web-disk-cache;
@@ -2060,7 +2520,6 @@ export component AppWindow inherits Window {
 
                             SettingCard {
                                 label: "Pause on Screen Lock";
-                                description: "Suspend wallpaper rendering immediately when Windows locks (Win+L).";
                                 icon-path: "M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4";
                                 ToggleSwitch {
                                     checked <=> root.pause-on-lock;
@@ -2069,19 +2528,15 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // TAB 3: DISPLAY & STORAGE
+                        // TAB 3: DISPLAYS & STORAGE
                         if root.settings-tab == 3: VerticalLayout {
                             alignment: start;
-                            spacing: 10px;
+                            spacing: 8px;
 
-                            SettingGroupHeader {
-                                title: "Displays";
-                                subtitle: "Configure multi-monitor topology and inspect active screens";
-                            }
+                            SettingGroupHeader { title: "Monitors"; }
 
                             SettingCard {
                                 label: "Multi-Monitor Mode";
-                                description: "Choose independent per-display wallpapers, span across screens, or mirror primary.";
                                 icon-path: "M2 4h9v12H2z M13 4h9v12h-9z M5 20h14";
                                 FluentDropdown {
                                     value-label: root.monitor-mode-index == 0 ? "Per-Display" : root.monitor-mode-index == 1 ? "Span All" : "Mirror Primary";
@@ -2095,21 +2550,21 @@ export component AppWindow inherits Window {
                             }
 
                             for m in root.monitors: Rectangle {
-                                height: 52px;
-                                border-radius: 11px;
+                                height: 50px;
+                                border-radius: 10px;
                                 background: Theme.bg-surface;
                                 border-width: 1px;
                                 border-color: m.primary ? Theme.accent-border : Theme.border;
                                 HorizontalLayout {
-                                    padding-left: 16px;
-                                    padding-right: 16px;
+                                    padding-left: 14px;
+                                    padding-right: 14px;
                                     alignment: space-between;
                                     HorizontalLayout {
                                         spacing: 8px;
                                         Text { text: m.name; color: Theme.text-primary; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                                         if m.primary: Rectangle {
                                             height: 20px;
-                                            y: 16px;
+                                            y: 15px;
                                             border-radius: 10px;
                                             background: Theme.accent-soft;
                                             HorizontalLayout {
@@ -2123,44 +2578,41 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            SettingGroupHeader {
-                                title: "Wallpaper Library & Storage";
-                                subtitle: "Manage your wallpaper library location, linked folders, and preview cache";
-                            }
+                            SettingGroupHeader { title: "Library Storage"; }
 
                             Rectangle {
-                                border-radius: 11px;
+                                border-radius: 10px;
                                 background: Theme.bg-surface;
                                 border-width: 1px;
                                 border-color: Theme.border;
                                 VerticalLayout {
-                                    padding: 16px;
-                                    spacing: 10px;
+                                    padding: 14px;
+                                    spacing: 8px;
                                     HorizontalLayout {
                                         alignment: space-between;
                                         spacing: 12px;
                                         VerticalLayout {
                                             alignment: center;
-                                            spacing: 3px;
+                                            spacing: 2px;
                                             horizontal-stretch: 1;
                                             min-width: 0px;
-                                            Text { text: "Wallpaper Library Location"; color: Theme.text-primary; font-size: 13px; font-weight: 600; }
+                                            Text { text: "Managed Library Folder"; color: Theme.text-primary; font-size: 13px; font-weight: 600; }
                                             Text { text: root.library-path; color: Theme.accent-ui; font-size: 11.5px; overflow: elide; }
                                         }
                                         HorizontalLayout {
                                             spacing: 6px;
                                             ActionButton {
-                                                label: "Move Library...";
+                                                label: root.library-move-busy ? "Moving..." : "Move Library...";
                                                 primary: true;
-                                                clicked => { root.move-library-folder(); }
+                                                clicked => { if (!root.library-move-busy) { root.move-library-folder(); } }
                                             }
                                             ActionButton {
                                                 label: "Open";
                                                 clicked => { root.open-library-folder(); }
                                             }
                                             if root.library-is-custom: ActionButton {
-                                                label: "Reset Default";
-                                                clicked => { root.reset-library-folder(); }
+                                                label: "Reset";
+                                                clicked => { if (!root.library-move-busy) { root.reset-library-folder(); } }
                                             }
                                         }
                                     }
@@ -2168,18 +2620,16 @@ export component AppWindow inherits Window {
                             }
 
                             SettingGroupHeader {
-                                title: "Linked Folders & Cache";
+                                title: "Watched Folders & Cache";
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    ActionButton { label: "+ Import Folder"; active-outline: true; clicked => { root.import-collection-folder(); } }
-                                    ActionButton { label: "+ Link Folder"; clicked => { root.add-watched-folder(); } }
-                                    ActionButton { label: "Rescan"; clicked => { root.rescan-library(); } }
+                                    ActionButton { label: "+ Link Watch Folder"; active-outline: true; clicked => { root.add-watched-folder(); } }
                                     ActionButton { label: "Clear Cache"; clicked => { root.clear-preview-cache(); } }
                                 }
                             }
 
                             for folder[fidx] in root.watched-folders: Rectangle {
-                                height: 48px;
+                                height: 46px;
                                 border-radius: 10px;
                                 background: Theme.bg-surface;
                                 border-width: 1px;
@@ -2190,7 +2640,7 @@ export component AppWindow inherits Window {
                                     spacing: 10px;
                                     alignment: space-between;
                                     Text { text: folder; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                                    ActionButton { y: 8px; label: "Remove"; danger: true; clicked => { root.remove-watched-folder(fidx); } }
+                                    ActionButton { y: 7px; label: "Remove"; danger: true; clicked => { root.remove-watched-folder(fidx); } }
                                 }
                             }
                         }
@@ -2198,14 +2648,13 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ==================== VIEW 2: ABOUT & UPDATES ====================
+            // ==================== VIEW 2: THEMES STUDIO (GLASS, ADDITIONAL THEMES & CUSTOM ICONS) ====================
             if root.active-nav == 2: VerticalLayout {
                 vertical-stretch: 1;
                 min-height: 0px;
                 padding-left: 24px;
                 padding-right: 24px;
                 padding-bottom: 18px;
-                spacing: 14px;
 
                 ScrollView {
                     vertical-stretch: 1;
@@ -2214,31 +2663,313 @@ export component AppWindow inherits Window {
                         alignment: start;
                         spacing: 12px;
                         padding-right: 8px;
-                        padding-bottom: 20px;
+                        padding-bottom: 24px;
+
+                        SettingGroupHeader { title: "Default System Themes"; }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            ThemePreviewCard {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                title: "True Dark";
+                                subtitle: "Windows 11 Neutral Charcoal";
+                                sw-canvas: #1C1C1C;
+                                sw-card: #282828;
+                                sw-accent: root.accent-color;
+                                sw-text: #F5F5F5;
+                                selected: root.theme-preset == 0 && root.dark-theme;
+                                clicked => { root.select-theme-mode(true); }
+                            }
+                            ThemePreviewCard {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                title: "Clean Light";
+                                subtitle: "Windows 11 Neutral Light";
+                                sw-canvas: #F3F3F3;
+                                sw-card: #FFFFFF;
+                                sw-accent: #0067C0;
+                                sw-text: #18181B;
+                                selected: root.theme-preset == 0 && !root.dark-theme;
+                                clicked => { root.select-theme-mode(false); }
+                            }
+                        }
+
+                        SettingGroupHeader { title: "Additional Themes"; }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ThemePreviewCard {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                title: "Midnight Blue";
+                                subtitle: "Deep Navy Slate";
+                                sw-canvas: #0C101A;
+                                sw-card: #161D2E;
+                                sw-accent: #38BDF8;
+                                sw-text: #F1F5F9;
+                                selected: root.theme-preset == 1;
+                                clicked => { root.select-theme-preset(1); }
+                            }
+                            ThemePreviewCard {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                title: "OLED Pitch Black";
+                                subtitle: "True Zero-Glow Black";
+                                sw-canvas: #000000;
+                                sw-card: #0E0E12;
+                                sw-accent: root.accent-color;
+                                sw-text: #FAFAFA;
+                                selected: root.theme-preset == 2;
+                                clicked => { root.select-theme-preset(2); }
+                            }
+                            ThemePreviewCard {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                title: "Nord Frost";
+                                subtitle: "Arctic Polar Night";
+                                sw-canvas: #242933;
+                                sw-card: #323947;
+                                sw-accent: #88C0D0;
+                                sw-text: #ECEFF4;
+                                selected: root.theme-preset == 3;
+                                clicked => { root.select-theme-preset(3); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ThemePreviewCard {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                title: "Synthwave Glass";
+                                subtitle: "Ultraviolet Neon";
+                                sw-canvas: #110B1F;
+                                sw-card: #1E1438;
+                                sw-accent: #F472B6;
+                                sw-text: #FAF5FF;
+                                selected: root.theme-preset == 4;
+                                clicked => { root.select-theme-preset(4); }
+                            }
+                            ThemePreviewCard {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                title: "Emerald Slate";
+                                subtitle: "Deep Pine Glass";
+                                sw-canvas: #091411;
+                                sw-card: #12231E;
+                                sw-accent: #34D399;
+                                sw-text: #ECFDF5;
+                                selected: root.theme-preset == 5;
+                                clicked => { root.select-theme-preset(5); }
+                            }
+                            Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
+                        }
+
+                        SettingGroupHeader { title: "Accent, Glass & Opacity"; }
+
+                        SettingCard {
+                            label: "Accent Color";
+                            icon-path: "M12 2a10 10 0 1 0 0 20 2 2 0 0 0 2-2v-1a2 2 0 0 1 2-2h1a5 5 0 0 0 5-5A10 10 0 0 0 12 2z";
+                            HorizontalLayout {
+                                spacing: 8px;
+                                for c in [#38BDF8, #0078D4, #34D399, #818CF8, #A78BFA, #FBBF24, #FB7185]: Rectangle {
+                                    width: 24px;
+                                    height: 24px;
+                                    border-radius: 12px;
+                                    background: c;
+                                    border-width: root.accent-color == c ? 2.5px : 1px;
+                                    border-color: root.accent-color == c ? Theme.text-primary : #ffffff38;
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.select-accent(c); }
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingCard {
+                            label: "Window Glass Backdrop";
+                            icon-path: "M12 2L2 7l10 5 10-5-10-5z M2 17l10 5 10-5 M2 12l10 5 10-5";
+                            FluentDropdown {
+                                value-label: root.backdrop-mode-index == 0 ? "Mica" : root.backdrop-mode-index == 1 ? "Acrylic Glass" : root.backdrop-mode-index == 2 ? "Mica Alt" : "Solid";
+                                is-open: root.picker-open && root.picker-target == "backdrop-mode";
+                                open-picker(ax, ay, aw, ah) => {
+                                    root.open-dropdown-at("backdrop-mode", "Window Glass Backdrop", [
+                                        "Mica", "Acrylic Glass", "Mica Alt", "Solid"
+                                    ], root.backdrop-mode-index, ax, ay, aw, ah);
+                                }
+                            }
+                        }
 
                         Rectangle {
-                            border-radius: 14px;
+                            border-radius: 10px;
+                            background: Theme.bg-surface;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            VerticalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                StudioSlider {
+                                    label: "Surface Opacity";
+                                    value-text: root.surface-opacity-pct + "%";
+                                    minimum: 70;
+                                    maximum: 100;
+                                    value: root.surface-opacity-pct;
+                                    changed(v) => {
+                                        root.surface-opacity-pct = round(v);
+                                        root.surface-alpha = root.surface-opacity-pct / 100.0;
+                                        root.update-surface-opacity(root.surface-opacity-pct);
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingGroupHeader { title: "App Icon (Window, Taskbar & System Tray)"; }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            for ic[iidx] in [
+                                { name: "Aurora", img: @image-url("../../../assets/icons/themes/aurora-64.png") },
+                                { name: "Ocean", img: @image-url("../../../assets/icons/themes/ocean-64.png") },
+                                { name: "Emerald", img: @image-url("../../../assets/icons/themes/emerald-64.png") },
+                                { name: "Sunset", img: @image-url("../../../assets/icons/themes/sunset-64.png") },
+                                { name: "Synthwave", img: @image-url("../../../assets/icons/themes/synthwave-64.png") },
+                                { name: "Obsidian", img: @image-url("../../../assets/icons/themes/obsidian-64.png") },
+                            ]: Rectangle {
+                                horizontal-stretch: 1;
+                                height: 92px;
+                                border-radius: 11px;
+                                background: root.app-icon-index == iidx
+                                    ? Theme.accent-soft
+                                    : (ic-ta.has-hover ? Theme.bg-hover : Theme.bg-surface);
+                                border-width: root.app-icon-index == iidx ? 2px : 1px;
+                                border-color: root.app-icon-index == iidx ? Theme.accent-ui : Theme.border;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Image {
+                                            source: ic.img;
+                                            width: 44px;
+                                            height: 44px;
+                                            image-fit: contain;
+                                        }
+                                    }
+                                    Text {
+                                        text: ic.name;
+                                        color: root.app-icon-index == iidx ? Theme.accent-ui : Theme.text-primary;
+                                        font-size: 11.5px;
+                                        font-weight: root.app-icon-index == iidx ? 600 : 500;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+
+                                ic-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-app-icon(iidx); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ==================== VIEW 3: ABOUT, COMMUNITY, GPL-3.0 & STORE-AWARE UPDATES ====================
+            if root.active-nav == 3: VerticalLayout {
+                vertical-stretch: 1;
+                min-height: 0px;
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-bottom: 18px;
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 12px;
+                        padding-right: 8px;
+                        padding-bottom: 24px;
+
+                        // Hero Identity + Author Card
+                        Rectangle {
+                            border-radius: 12px;
                             background: Theme.bg-surface;
                             border-width: 1px;
                             border-color: Theme.border;
                             VerticalLayout {
                                 alignment: start;
-                                padding: 20px;
-                                spacing: 16px;
+                                padding: 18px;
+                                spacing: 14px;
 
                                 HorizontalLayout {
-                                    spacing: 16px;
-                                    Image {
-                                        source: @image-url("../../../assets/icons/icon-128.png");
-                                        width: 56px;
-                                        height: 56px;
-                                        image-fit: contain;
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        spacing: 4px;
-                                        Text { text: "LivelyDreams " + root.app-version; color: Theme.text-primary; font-size: 18px; font-weight: 700; }
-                                        Text { text: root.desktop-mode-label + " · Open Source (GPL-3.0)"; color: Theme.text-secondary; font-size: 12px; }
+                                    alignment: space-between;
+                                    spacing: 14px;
+
+                                    HorizontalLayout {
+                                        spacing: 14px;
+                                        Image {
+                                            source: root.active-app-icon;
+                                            width: 58px;
+                                            height: 58px;
+                                            image-fit: contain;
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 3px;
+                                            Text { text: "LivelyDreams " + root.app-version; color: Theme.text-primary; font-size: 18px; font-weight: 700; }
+                                            Text {
+                                                text: "Windows x64 · " + root.desktop-mode-label + " · " + (root.is-store-build ? "Microsoft Store Edition" : "Standalone Open Source");
+                                                color: Theme.text-secondary;
+                                                font-size: 11.5px;
+                                            }
+                                            HorizontalLayout {
+                                                alignment: start;
+                                                spacing: 8px;
+                                                padding-top: 2px;
+                                                Rectangle {
+                                                    height: 24px;
+                                                    border-radius: 12px;
+                                                    background: auth-ta.has-hover ? Theme.accent-ui.with-alpha(0.24) : Theme.accent-soft;
+                                                    border-width: 1px;
+                                                    border-color: Theme.accent-border;
+                                                    HorizontalLayout {
+                                                        alignment: center;
+                                                        padding-left: 10px;
+                                                        padding-right: 10px;
+                                                        spacing: 5px;
+                                                        Text { text: "Created by"; color: Theme.text-secondary; font-size: 11px; vertical-alignment: center; }
+                                                        Text { text: "Jinsu J"; color: Theme.accent-ui; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+                                                    }
+                                                    auth-ta := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.open-url("https://github.com/jinsu-2005"); }
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    height: 24px;
+                                                    border-radius: 12px;
+                                                    background: lic-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+                                                    border-width: 1px;
+                                                    border-color: Theme.border;
+                                                    HorizontalLayout {
+                                                        alignment: center;
+                                                        padding-left: 10px;
+                                                        padding-right: 10px;
+                                                        Text { text: "GNU GPL v3.0"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                                    }
+                                                    lic-ta := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.open-url("https://github.com/jinsu-2005/LivelyDreams/blob/main/LICENSE"); }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 
@@ -2246,27 +2977,27 @@ export component AppWindow inherits Window {
                                     spacing: 10px;
                                     Rectangle {
                                         horizontal-stretch: 1;
-                                        border-radius: 10px;
+                                        border-radius: 9px;
                                         background: Theme.bg-elevated;
                                         border-width: 1px;
                                         border-color: Theme.border;
                                         VerticalLayout {
-                                            padding: 12px;
-                                            spacing: 3px;
-                                            Text { text: "App Install Folder"; color: Theme.text-muted; font-size: 10.5px; font-weight: 600; }
+                                            padding: 11px;
+                                            spacing: 2px;
+                                            Text { text: "Install Folder"; color: Theme.text-muted; font-size: 10.5px; font-weight: 600; }
                                             Text { text: root.install-path; color: Theme.text-primary; font-size: 11.5px; overflow: elide; }
                                         }
                                     }
                                     Rectangle {
                                         horizontal-stretch: 1;
-                                        border-radius: 10px;
+                                        border-radius: 9px;
                                         background: Theme.bg-elevated;
                                         border-width: 1px;
                                         border-color: Theme.border;
                                         VerticalLayout {
-                                            padding: 12px;
-                                            spacing: 3px;
-                                            Text { text: "Active Wallpaper Library"; color: Theme.text-muted; font-size: 10.5px; font-weight: 600; }
+                                            padding: 11px;
+                                            spacing: 2px;
+                                            Text { text: "Wallpaper Library"; color: Theme.text-muted; font-size: 10.5px; font-weight: 600; }
                                             Text { text: root.library-path; color: Theme.accent-ui; font-size: 11.5px; overflow: elide; }
                                         }
                                     }
@@ -2274,44 +3005,99 @@ export component AppWindow inherits Window {
                             }
                         }
 
+                        // Open Source Links & Support
                         Rectangle {
-                            border-radius: 14px;
+                            border-radius: 12px;
                             background: Theme.bg-surface;
                             border-width: 1px;
                             border-color: Theme.border;
                             VerticalLayout {
-                                padding: 18px;
-                                spacing: 12px;
+                                padding: 16px;
+                                spacing: 8px;
 
-                                Text { text: "GitHub Releases & Updates"; color: Theme.text-primary; font-size: 14px; font-weight: 600; }
+                                Text { text: "Open Source & Community"; color: Theme.text-primary; font-size: 13.5px; font-weight: 600; }
+
+                                LinkCardRow {
+                                    label: "Author Profile";
+                                    value-text: "Jinsu J · github.com/jinsu-2005";
+                                    icon-path: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z";
+                                    clicked => { root.open-url("https://github.com/jinsu-2005"); }
+                                }
+                                LinkCardRow {
+                                    label: "GitHub Repository";
+                                    value-text: "github.com/jinsu-2005/LivelyDreams";
+                                    icon-path: "M16 18l6-6-6-6 M8 6l-6 6 6 6";
+                                    clicked => { root.open-url("https://github.com/jinsu-2005/LivelyDreams"); }
+                                }
+                                LinkCardRow {
+                                    label: "Report an Issue";
+                                    value-text: "github.com/jinsu-2005/LivelyDreams/issues";
+                                    icon-path: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 8v4 M12 16h.01";
+                                    clicked => { root.open-url("https://github.com/jinsu-2005/LivelyDreams/issues"); }
+                                }
+                                LinkCardRow {
+                                    label: "GitHub Discussions";
+                                    value-text: "github.com/jinsu-2005/LivelyDreams/discussions";
+                                    icon-path: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z";
+                                    clicked => { root.open-url("https://github.com/jinsu-2005/LivelyDreams/discussions"); }
+                                }
+                                LinkCardRow {
+                                    label: "Project Website";
+                                    value-text: "jinsu-2005.github.io/LivelyDreams";
+                                    icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M2 12h20 M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z";
+                                    clicked => { root.open-url("https://jinsu-2005.github.io/LivelyDreams"); }
+                                }
+                            }
+                        }
+
+                        // Store-Aware Updates Card
+                        Rectangle {
+                            border-radius: 12px;
+                            background: Theme.bg-surface;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
 
                                 HorizontalLayout {
-                                    spacing: 8px;
-                                    LineEdit {
-                                        horizontal-stretch: 1;
-                                        text <=> root.github-repo;
-                                        placeholder-text: "jinsu-2005/LivelyDreams";
+                                    alignment: space-between;
+                                    Text {
+                                        text: root.is-store-build ? "Microsoft Store Updates" : "Updates";
+                                        color: Theme.text-primary;
+                                        font-size: 13.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
                                     }
                                     ActionButton {
-                                        label: root.update-checking ? "Checking..." : "Check Updates";
+                                        label: root.is-store-build
+                                            ? "Check in Microsoft Store"
+                                            : (root.update-checking ? "Checking..." : "Check for Updates");
                                         primary: true;
                                         clicked => { root.check-updates(root.github-repo); }
                                     }
                                 }
 
-                                Text { text: root.update-status; color: root.update-available ? Theme.eco : Theme.text-secondary; font-size: 12.5px; font-weight: 600; }
+                                Text {
+                                    text: root.is-store-build
+                                        ? "Automatic updates are delivered directly by the Microsoft Store."
+                                        : root.update-status;
+                                    color: (!root.is-store-build && root.update-available) ? Theme.eco : Theme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                }
 
-                                if root.update-notes != "": Text {
+                                if !root.is-store-build && root.update-notes != "": Text {
                                     text: root.update-notes;
                                     color: Theme.text-muted;
                                     font-size: 11.5px;
                                     wrap: word-wrap;
                                 }
 
-                                if root.update-url != "": HorizontalLayout {
+                                if !root.is-store-build && root.update-url != "": HorizontalLayout {
                                     alignment: start;
                                     ActionButton {
-                                        label: "Open GitHub Release";
+                                        label: "Download Release on GitHub";
                                         active-outline: true;
                                         clicked => { root.open-url(root.update-url); }
                                     }
@@ -2319,17 +3105,18 @@ export component AppWindow inherits Window {
                             }
                         }
 
+                        // Runtime Diagnostics
                         Rectangle {
-                            border-radius: 14px;
+                            border-radius: 12px;
                             background: Theme.bg-surface;
                             border-width: 1px;
                             border-color: Theme.border;
                             VerticalLayout {
-                                padding: 18px;
-                                spacing: 10px;
+                                padding: 16px;
+                                spacing: 8px;
                                 HorizontalLayout {
                                     alignment: space-between;
-                                    Text { text: "Runtime Diagnostics"; color: Theme.text-primary; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: "Runtime Diagnostics"; color: Theme.text-primary; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                     ActionButton {
                                         label: "Copy Diagnostics";
                                         clicked => { root.copy-diagnostics(); }
@@ -2353,7 +3140,7 @@ export component AppWindow inherits Window {
     if root.customize-modal-open: Rectangle {
         width: 100%;
         height: 100%;
-        background: Theme.dark ? #04070ecc : #0f172a55;
+        background: Theme.is-dark ? #04070ecc : #0f172a55;
 
         TouchArea { clicked => { root.customize-modal-open = false; root.picker-open = false; } }
 
@@ -2690,7 +3477,7 @@ export component AppWindow inherits Window {
     if root.import-modal-open: Rectangle {
         width: 100%;
         height: 100%;
-        background: Theme.dark ? #04070ecc : #0f172a55;
+        background: Theme.is-dark ? #04070ecc : #0f172a55;
 
         TouchArea { clicked => { if (!root.import-busy) { root.import-modal-open = false; } } }
 
@@ -2735,7 +3522,7 @@ export component AppWindow inherits Window {
                         spacing: 10px;
 
                         Text {
-                            text: root.import-source-name != "" ? root.import-source-name : "Drop a file onto LivelyDreams or choose below";
+                            text: root.import-source-name != "" ? root.import-source-name : "Drop any wallpaper file onto LivelyDreams or select below";
                             color: Theme.text-primary;
                             font-size: 13px;
                             font-weight: 600;
@@ -2751,13 +3538,13 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             ActionButton {
-                                label: "Choose File (MP4, ZIP, HTML, GIF)";
+                                label: "Choose File (Video, ZIP, GIF, HTML)";
                                 primary: root.import-source-path == "";
                                 clicked => { if (!root.import-busy) { root.browse-import-file(); } }
                             }
                             ActionButton {
-                                label: "Choose Folder / Collection";
-                                clicked => { if (!root.import-busy) { root.browse-import-folder(); } }
+                                label: "Import Web Wallpaper Folder";
+                                clicked => { if (!root.import-busy) { root.browse-import-web-folder(); } }
                             }
                         }
                     }
@@ -2847,6 +3634,82 @@ export component AppWindow inherits Window {
                         primary: true;
                         clicked => { root.start-import-or-optimize(); }
                     }
+                }
+            }
+        }
+    }
+
+    // ==================== FLOATING AUTO-DISMISSING TOAST NOTIFICATION ====================
+    if root.status-toast != "": Rectangle {
+        x: parent.width - self.width - 22px;
+        y: parent.height - self.height - 20px;
+        width: min(390px, parent.width - 44px);
+        height: 40px;
+        border-radius: 10px;
+        background: Theme.bg-popover;
+        border-width: 1px;
+        border-color: root.toast-is-error ? Theme.warn.with-alpha(0.65) : Theme.accent-border;
+        drop-shadow-blur: 20px;
+        drop-shadow-color: Theme.shadow-col;
+
+        toast-hover-ta := TouchArea {
+            changed has-hover => {
+                root.toast-hovered = self.has-hover;
+                root.set-toast-hovered(self.has-hover);
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 8px;
+            spacing: 10px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 8px;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    y: 16.5px;
+                    border-radius: 3.5px;
+                    background: root.toast-is-error ? Theme.warn : Theme.accent-ui;
+                }
+                Text {
+                    text: root.status-toast;
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                y: 8px;
+                border-radius: 6px;
+                background: toast-close-ta.has-hover ? Theme.bg-hover : transparent;
+                Path {
+                    width: 11px;
+                    height: 11px;
+                    x: 6.5px;
+                    y: 6.5px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M18 6L6 18M6 6l12 12";
+                    stroke: Theme.text-secondary;
+                    stroke-width: 2px;
+                    fill: transparent;
+                }
+                toast-close-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.dismiss-toast(); }
                 }
             }
         }

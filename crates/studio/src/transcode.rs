@@ -687,92 +687,72 @@ fn rescale_or_copy_nv12(
     }
 }
 
-/// Returns `true` if `dir` is a wallpaper collection folder (like `Live Wallpaers`) containing
-/// multiple child videos/ZIPs/web subfolders rather than a single web wallpaper with a root HTML entry.
-pub fn is_collection_folder(dir: &Path) -> bool {
+/// Validates that `dir` is a real Web Wallpaper folder containing `index.html`, `index.htm`,
+/// `LivelyInfo.json`, or Wallpaper Engine `project.json` with a valid HTML entry.
+/// Returns `Ok((display_title, entry_html_filename))` or a user-friendly validation error.
+pub fn validate_web_wallpaper_folder(dir: &Path) -> Result<(String, String), String> {
     if !dir.is_dir() {
-        return false;
+        return Err("Selected path is not a folder.".into());
     }
-    if dir.join("LivelyInfo.json").is_file() || find_html_in_dir(dir).is_some() {
-        return false;
-    }
-    collect_importable_items(dir).len() >= 1
+    let info = read_lively_info_from_dir(dir);
+    let we_info = read_project_json_meta(dir);
+
+    let entry = info
+        .as_ref()
+        .and_then(|i| i.file_name.clone())
+        .filter(|f| {
+            let fl = f.to_ascii_lowercase();
+            (fl.ends_with(".html") || fl.ends_with(".htm")) && dir.join(f).is_file()
+        })
+        .or_else(|| {
+            we_info.as_ref().and_then(|(_, file)| {
+                file.clone().filter(|f| {
+                    let fl = f.to_ascii_lowercase();
+                    (fl.ends_with(".html") || fl.ends_with(".htm")) && dir.join(f).is_file()
+                })
+            })
+        })
+        .or_else(|| find_html_in_dir(dir))
+        .ok_or_else(|| {
+            "Not a valid web wallpaper folder: missing index.html, LivelyInfo.json, or project.json."
+                .to_string()
+        })?;
+
+    let fallback = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(humanize_label)
+        .unwrap_or_else(|| "Web Wallpaper".into());
+    let title = info
+        .and_then(|i| i.title)
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| we_info.and_then(|(t, _)| t).filter(|t| !t.trim().is_empty()))
+        .unwrap_or(fallback);
+
+    Ok((title, entry))
 }
 
-/// Lists all top-level importable wallpaper files and single web folders inside a collection directory.
-pub fn collect_importable_items(dir: &Path) -> Vec<PathBuf> {
-    let mut items = Vec::new();
-    let Ok(rd) = fs::read_dir(dir) else {
-        return items;
-    };
-    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
-    entries.sort();
-    for p in entries {
-        if p.is_dir() {
-            if p.join("LivelyInfo.json").is_file() || find_html_in_dir(&p).is_some() {
-                items.push(p);
-            }
-        } else if p.is_file() {
-            let ext = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if matches!(
-                ext.as_str(),
-                "mp4" | "webm" | "mkv" | "mov" | "avi" | "zip" | "html" | "htm" | "gif"
-            ) {
-                items.push(p);
-            }
-        }
-    }
-    items
+fn read_project_json_meta(dir: &Path) -> Option<(Option<String>, Option<String>)> {
+    let raw = fs::read_to_string(dir.join("project.json")).ok()?;
+    let clean = sanitize_relaxed_json(&raw);
+    let v: serde_json::Value = serde_json::from_str(&clean).ok()?;
+    let title = v.get("title").and_then(|x| x.as_str()).map(|s| s.to_string());
+    let file = v.get("file").and_then(|x| x.as_str()).map(|s| s.to_string());
+    Some((title, file))
 }
 
-/// Imports either a single wallpaper (file/ZIP/single web folder) OR batch-imports an entire
-/// collection folder (copying every item into `<LibraryDir>\<pkg-id>\` and generating `thumb.png` + `preview.gif`).
+/// Imports a single wallpaper file (`.mp4`/`.webm`/`.mkv`/`.mov`/`.zip`/`.html`/`.gif`/image)
+/// or validated Web Wallpaper folder into the Managed Library cleanly.
 pub fn import_any_path_batch(
     source_path: &Path,
     preset: OptimizePreset,
     trim_start_s: f64,
     trim_end_s: f64,
-    mut on_progress: impl FnMut(f32, &str),
+    on_progress: impl FnMut(f32, &str),
 ) -> Result<Vec<WallpaperEntry>, String> {
-    if is_collection_folder(source_path) {
-        let items = collect_importable_items(source_path);
-        if items.is_empty() {
-            return Err("No supported wallpapers found in folder".into());
-        }
-        let total = items.len();
-        let mut imported = Vec::with_capacity(total);
-        for (i, item) in items.iter().enumerate() {
-            let name = item
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("wallpaper");
-            let base_p = i as f32 / total as f32;
-            let span_p = 1.0 / total as f32;
-            let header = format!("Importing {}/{}: {}", i + 1, total, name);
-            on_progress(base_p, &header);
-            if let Ok(entry) = import_into_managed_library(
-                item,
-                preset,
-                0.0,
-                0.0,
-                |sub_p, _sub_msg| {
-                    on_progress((base_p + sub_p * span_p).clamp(0.0, 0.99), &header);
-                },
-            ) {
-                imported.push(entry);
-            }
-        }
-        if imported.is_empty() {
-            return Err("No wallpapers could be imported from folder".into());
-        }
-        on_progress(1.0, "Folder imported cleanly");
-        return Ok(imported);
+    if source_path.is_dir() {
+        validate_web_wallpaper_folder(source_path)?;
     }
-
     let one = import_into_managed_library(
         source_path,
         preset,
@@ -974,13 +954,7 @@ pub fn import_into_managed_library(
     if ext == "html" || ext == "htm" || source_path.is_dir() {
         on_progress(0.28, "Copying web wallpaper files...");
         let (src_dir, entry_name) = if source_path.is_dir() {
-            let info = read_lively_info_from_dir(source_path);
-            let entry = info
-                .as_ref()
-                .and_then(|i| i.file_name.clone())
-                .filter(|f| !f.trim().is_empty() && source_path.join(f).is_file())
-                .or_else(|| find_html_in_dir(source_path))
-                .unwrap_or_else(|| "index.html".into());
+            let (_, entry) = validate_web_wallpaper_folder(source_path)?;
             (source_path.to_path_buf(), entry)
         } else {
             let fname = source_path
@@ -1017,6 +991,7 @@ pub fn import_into_managed_library(
         copy_dir_recursive(&src_dir, &pkg_dir)?;
         sanitize_web_package_json(&pkg_dir);
         let info = read_lively_info_from_dir(&pkg_dir);
+        let we_title = read_project_json_meta(&pkg_dir).and_then(|(t, _)| t);
         let is_interactive = detect_web_interactivity(&pkg_dir);
         let mut entry = WallpaperEntry {
             id: pkg_id.clone(),
@@ -1024,6 +999,7 @@ pub fn import_into_managed_library(
                 .as_ref()
                 .and_then(|i| i.title.clone())
                 .filter(|s| !s.trim().is_empty())
+                .or_else(|| we_title.filter(|s| !s.trim().is_empty()))
                 .unwrap_or_else(|| humanize_label(stem)),
             kind: WallpaperKind::WebHelper,
             source: pkg_dir.display().to_string(),

@@ -4,6 +4,7 @@ mod gif89a;
 mod thumbnails;
 mod transcode;
 mod updater;
+mod watcher;
 
 use slint::{
     Color, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
@@ -19,10 +20,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use studio_core::library::{load_lively_properties, save_wallpaper_settings_file};
 use studio_core::{
-    app_data_dir, default_library_dir, library_dir, move_library_directory, thumb_cache_dir,
-    AppConfig, BatteryAction, FitMode, LivelyPropDef, LivelyPropKind, MonitorTopologyMode,
+    app_data_dir, default_library_dir, is_msix_packaged, library_dir,
+    move_library_directory_with_progress, thumb_cache_dir, AppConfig, AppIconStyle,
+    AppThemePreset, BatteryAction, FitMode, LivelyPropDef, LivelyPropKind, MonitorTopologyMode,
     PauseAction, PropValue, StudioRendererMode, VideoResolutionCap, WallpaperCustomSettings,
-    WallpaperEntry, WallpaperKind, WebInputMode, APP_VERSION,
+    WallpaperEntry, WallpaperKind, WebInputMode, WindowBackdropMode, APP_USER_MODEL_ID,
+    APP_VERSION, STORE_PRODUCT_ID,
 };
 use studio_ipc::pipe::send_command;
 use studio_ipc::{EngineCommand, EngineResponse};
@@ -31,14 +34,15 @@ use thumbnails::{
     PreviewGrade, ANIM_H, ANIM_W,
 };
 use transcode::{
-    attach_file_drop_handler, collect_importable_items, import_any_path_batch,
-    is_collection_folder, pick_file_dialog, pick_folder_dialog, probe_video_info, OptimizePreset,
+    attach_file_drop_handler, import_any_path_batch, pick_file_dialog, pick_folder_dialog,
+    probe_video_info, validate_web_wallpaper_folder, OptimizePreset,
 };
+use watcher::{open_and_select_in_explorer, LibraryWatcher};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
-    DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+    DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -49,7 +53,7 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_SET_VALUE,
     REG_SZ,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetSystemMetrics, IsIconic, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL,
     IMAGE_ICON, LR_SHARED, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_SHOWNORMAL,
@@ -152,6 +156,7 @@ struct TelemetryUiCache {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    set_process_app_user_model_id();
     let initial_cfg = AppConfig::load_or_default();
 
     if std::env::var_os("SLINT_BACKEND").is_none() {
@@ -172,6 +177,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let cache = Rc::new(RefCell::new(StudioCache::new()));
     let telem_cache = Rc::new(RefCell::new(TelemetryUiCache::default()));
     let cust_lively_defs: Rc<RefCell<Vec<LivelyPropDef>>> = Rc::new(RefCell::new(Vec::new()));
+    let toast_timer = Rc::new(Timer::default());
+    let watcher_holder: Rc<RefCell<Option<LibraryWatcher>>> = Rc::new(RefCell::new(None));
 
     // Event-driven hover timers:
     // - `hover_debounce_timer` (160ms single-shot) prevents decoding cards when sweeping mouse across gallery
@@ -186,9 +193,51 @@ fn main() -> Result<(), slint::PlatformError> {
         Arc::new((Mutex::new(None), Condvar::new()));
 
     let ui = AppWindow::new()?;
+    let store_build = is_msix_packaged();
     ui.set_app_version(format!("v{APP_VERSION}").into());
     ui.set_install_path(app_data_dir().display().to_string().into());
+    ui.set_is_store_build(store_build);
     sync_library_path_ui(&ui);
+
+    // Register zero-poll ReadDirectoryChangesW auto-sync bridge for library & watched folders
+    struct WatcherBridge {
+        ui: slint::Weak<AppWindow>,
+        cfg: Rc<RefCell<AppConfig>>,
+        cache: Rc<RefCell<StudioCache>>,
+    }
+    thread_local! {
+        static WATCHER_BRIDGE: RefCell<Option<WatcherBridge>> = const { RefCell::new(None) };
+    }
+    WATCHER_BRIDGE.with(|b| {
+        *b.borrow_mut() = Some(WatcherBridge {
+            ui: ui.as_weak(),
+            cfg: cfg.clone(),
+            cache: cache.clone(),
+        });
+    });
+    let watcher_notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {
+        let _ = slint::invoke_from_event_loop(|| {
+            WATCHER_BRIDGE.with(|b| {
+                let borrow = b.borrow();
+                let Some(br) = borrow.as_ref() else { return };
+                let Some(ui) = br.ui.upgrade() else { return };
+                if ui.get_library_move_busy() || ui.get_import_busy() {
+                    return;
+                }
+                let new_cfg = match send_command(&EngineCommand::RescanLibrary) {
+                    Ok(EngineResponse::Config(c)) => c,
+                    _ => {
+                        let mut c = br.cfg.borrow_mut();
+                        let _ = c.rescan_library();
+                        c.clone()
+                    }
+                };
+                *br.cfg.borrow_mut() = new_cfg;
+                sync_ui_from_config(&ui, &br.cfg.borrow(), &mut br.cache.borrow_mut());
+            });
+        });
+    });
+    restart_library_watcher(&watcher_holder, &cfg.borrow(), &watcher_notify);
 
     // Spawn cancellable preview worker pushing decoded frames straight into Slint's event loop
     {
@@ -314,12 +363,15 @@ fn main() -> Result<(), slint::PlatformError> {
 
     refresh_telemetry(&ui, &mut telem_cache.borrow_mut(), true);
 
-    // Apply Win11 titlebar theme + crisp app icon (WM_SETICON) + zero-poll WM_DROPFILES right after window shows
+    // Apply Win11 titlebar theme + Mica/Acrylic glass + custom app icon (WM_SETICON) + WM_DROPFILES
     let init_dark = ui.get_dark_theme();
+    let init_preset = cfg.borrow().theme_preset;
+    let init_backdrop = cfg.borrow().backdrop_mode;
+    let init_icon = cfg.borrow().app_icon;
     let drop_ui_weak = ui.as_weak();
     let init_timer = Timer::default();
     init_timer.start(TimerMode::SingleShot, Duration::from_millis(80), move || {
-        apply_win11_window_chrome(init_dark);
+        apply_win11_window_chrome(init_preset, init_dark, init_backdrop, init_icon);
         let weak_cb = drop_ui_weak.clone();
         attach_file_drop_handler("LivelyDreams", move |path| {
             let w = weak_cb.clone();
@@ -332,31 +384,39 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
 
-    // Optional CLI --view launcher (0 = Wallpapers, 1 = Settings, 2 = About)
+    // Optional CLI --view launcher (0 = Wallpapers, 1 = Settings, 2 = Themes, 3 = About)
     if let Some(view_arg) = std::env::args().skip_while(|a| a != "--view").nth(1) {
         match view_arg.as_str() {
             "wallpapers" => ui.set_active_nav(0),
             "settings" | "general" => {
                 ui.set_active_nav(1);
+                ui.set_settings_expanded(true);
                 ui.set_settings_tab(0);
             }
             "performance" => {
                 ui.set_active_nav(1);
+                ui.set_settings_expanded(true);
                 ui.set_settings_tab(1);
             }
-            "wallpaper-settings" => {
+            "wallpaper-settings" | "playback" => {
                 ui.set_active_nav(1);
+                ui.set_settings_expanded(true);
                 ui.set_settings_tab(2);
             }
             "display" | "library" | "storage" => {
                 ui.set_active_nav(1);
+                ui.set_settings_expanded(true);
                 ui.set_settings_tab(3);
             }
-            "about" | "updates" => {
+            "themes" => {
                 ui.set_active_nav(2);
+            }
+            "about" | "updates" => {
+                ui.set_active_nav(3);
             }
             "dropdown" => {
                 ui.set_active_nav(1);
+                ui.set_settings_expanded(true);
                 ui.set_settings_tab(1);
                 ui.set_picker_target("battery-action".into());
                 ui.set_picker_title("On Battery Power".into());
@@ -430,7 +490,41 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    // ==================== GLOBAL & WALLPAPER CALLBACKS ====================
+    // ==================== AUTO-DISMISSING TOAST & GLOBAL CALLBACKS ====================
+    {
+        let toast_timer = toast_timer.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_dismiss_toast(move || {
+            toast_timer.stop();
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_status_toast("".into());
+                ui.set_toast_is_error(false);
+            }
+        });
+    }
+
+    {
+        let toast_timer = toast_timer.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_set_toast_hovered(move |hovered| {
+            if hovered {
+                toast_timer.stop();
+            } else if let Some(ui) = ui_weak.upgrade() {
+                if !ui.get_status_toast().is_empty() {
+                    let w = ui.as_weak();
+                    toast_timer.start(TimerMode::SingleShot, Duration::from_millis(1800), move || {
+                        if let Some(u) = w.upgrade() {
+                            if !u.get_toast_hovered() {
+                                u.set_status_toast("".into());
+                                u.set_toast_is_error(false);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    }
+
     {
         let cfg = cfg.clone();
         let telem_cache = telem_cache.clone();
@@ -454,6 +548,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let cfg = cfg.clone();
         let cache = cache.clone();
         let telem_cache = telem_cache.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_stop_wallpaper(move || {
             let mon_idx = ui_weak
@@ -475,7 +570,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_engine_paused(false);
                 ui.set_has_active_live_wp(false);
                 sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
-                ui.set_status_toast("Wallpaper cleared (0% GPU)".into());
+                show_toast(&ui, &toast_timer, "Wallpaper cleared (0% GPU)", false);
                 refresh_telemetry(&ui, &mut telem_cache.borrow_mut(), true);
             }
         });
@@ -485,15 +580,106 @@ fn main() -> Result<(), slint::PlatformError> {
         let cfg = cfg.clone();
         let ui_weak = ui.as_weak();
         ui.on_toggle_theme(move || {
-            let next = {
+            let (preset, next, backdrop, icon) = {
                 let mut c = cfg.borrow_mut();
+                c.theme_preset = AppThemePreset::Default;
                 c.dark_theme = !c.dark_theme;
                 let _ = c.save();
-                c.dark_theme
+                let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                (c.theme_preset, c.dark_theme, c.backdrop_mode, c.app_icon)
             };
-            apply_win11_window_chrome(next);
+            apply_win11_window_chrome(preset, next, backdrop, icon);
             if let Some(ui) = ui_weak.upgrade() {
+                ui.set_theme_preset(0);
                 ui.set_dark_theme(next);
+            }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_select_theme_mode(move |dark| {
+            let (backdrop, icon) = {
+                let mut c = cfg.borrow_mut();
+                c.theme_preset = AppThemePreset::Default;
+                c.dark_theme = dark;
+                let _ = c.save();
+                let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                (c.backdrop_mode, c.app_icon)
+            };
+            apply_win11_window_chrome(AppThemePreset::Default, dark, backdrop, icon);
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_theme_preset(0);
+                ui.set_dark_theme(dark);
+            }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_select_theme_preset(move |idx| {
+            let preset = AppThemePreset::from_index(idx);
+            let (dark, backdrop, icon) = {
+                let mut c = cfg.borrow_mut();
+                c.theme_preset = preset;
+                let _ = c.save();
+                let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                (c.dark_theme, c.backdrop_mode, c.app_icon)
+            };
+            apply_win11_window_chrome(preset, dark, backdrop, icon);
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_theme_preset(preset.index());
+            }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_select_backdrop_mode(move |idx| {
+            let mode = WindowBackdropMode::from_index(idx);
+            let (preset, dark, icon) = {
+                let mut c = cfg.borrow_mut();
+                c.backdrop_mode = mode;
+                let _ = c.save();
+                (c.theme_preset, c.dark_theme, c.app_icon)
+            };
+            apply_win11_window_chrome(preset, dark, mode, icon);
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_backdrop_mode_index(mode.index());
+            }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        ui.on_update_surface_opacity(move |pct| {
+            let clamped = pct.clamp(70, 100) as u8;
+            let mut c = cfg.borrow_mut();
+            c.surface_opacity = clamped;
+            let _ = c.save();
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        let toast_timer = toast_timer.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_select_app_icon(move |idx| {
+            let style = AppIconStyle::from_index(idx);
+            let (preset, dark, backdrop) = {
+                let mut c = cfg.borrow_mut();
+                c.app_icon = style;
+                let _ = c.save();
+                let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                (c.theme_preset, c.dark_theme, c.backdrop_mode)
+            };
+            apply_win11_window_chrome(preset, dark, backdrop, style);
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_app_icon_index(style.index());
+                show_toast(&ui, &toast_timer, "App icon updated across window & tray", false);
             }
         });
     }
@@ -646,6 +832,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cache = cache.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         let hover_debounce = hover_debounce_timer.clone();
         let hover_anim = hover_anim_timer.clone();
@@ -670,9 +857,9 @@ fn main() -> Result<(), slint::PlatformError> {
                         update_gallery_card_image(&ui, hov as usize, poster);
                     }
                 }
-                ui.set_status_toast("Hover previews paused".into());
+                show_toast(&ui, &toast_timer, "Hover previews paused", false);
             } else {
-                ui.set_status_toast("Hover previews resumed".into());
+                show_toast(&ui, &toast_timer, "Hover previews resumed", false);
                 let hov = ui.get_hovered_wp_idx();
                 if hov >= 0 {
                     ui.invoke_hover_wallpaper(hov);
@@ -686,11 +873,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let cfg = cfg.clone();
         let cache = cache.clone();
         let telem_cache = telem_cache.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_apply_wallpaper(move |idx| {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mon_idx = ui.get_active_monitor_index().max(0) as u32;
-            apply_wallpaper_by_index(&ui, &cfg, &cache, &telem_cache, idx, mon_idx);
+            apply_wallpaper_by_index(&ui, &cfg, &cache, &telem_cache, &toast_timer, idx, mon_idx);
         });
     }
 
@@ -698,6 +886,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let cfg = cfg.clone();
         let cache = cache.clone();
         let telem_cache = telem_cache.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_apply_wallpaper_to_display(move |idx, mon_idx| {
             let Some(ui) = ui_weak.upgrade() else { return };
@@ -707,7 +896,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(m) = mons.row_data(target_mon as usize) {
                 ui.set_active_monitor_label(m.name);
             }
-            apply_wallpaper_by_index(&ui, &cfg, &cache, &telem_cache, idx, target_mon);
+            apply_wallpaper_by_index(&ui, &cfg, &cache, &telem_cache, &toast_timer, idx, target_mon);
         });
     }
 
@@ -765,6 +954,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let cfg = cfg.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_open_wallpaper_folder(move |idx| {
             let Some(ui) = ui_weak.upgrade() else { return };
@@ -772,13 +962,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 filtered_wallpapers(&cfg.borrow(), ui.get_wp_filter(), ui.get_wp_search().as_str());
             if let Some(wp) = visible.get(idx as usize) {
                 let p = Path::new(&wp.source);
-                if p.is_dir() {
-                    open_shell_path(&wp.source);
-                } else if p.is_file() {
-                    let arg = format!("/select,\"{}\"", wp.source);
-                    let _ = Command::new("explorer.exe").arg(arg).spawn();
+                if p.exists() {
+                    open_and_select_in_explorer(p);
+                } else if let Some(parent) = p.parent().filter(|d| d.exists()) {
+                    open_and_select_in_explorer(parent);
                 } else {
-                    open_shell_path(&library_dir().display().to_string());
+                    let lib = library_dir();
+                    let _ = std::fs::create_dir_all(&lib);
+                    open_and_select_in_explorer(&lib);
+                    show_toast(&ui, &toast_timer, "Source file moved — opened Library folder", false);
                 }
             }
         });
@@ -787,6 +979,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cache = cache.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_delete_wallpaper(move |idx| {
             let Some(ui) = ui_weak.upgrade() else { return };
@@ -811,24 +1004,17 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let _ = send_command(&EngineCommand::DeleteWallpaper(wp.id.clone()));
             cache.borrow_mut().thumbs.remove(&wp.id);
-            let live_now = {
-                let c = cfg.borrow();
-                c.monitors
-                    .first()
-                    .and_then(|m| c.wallpapers.iter().find(|w| w.id == m.wallpaper_id))
-                    .map(|w| w.kind != WallpaperKind::StaticImage)
-                    .unwrap_or(false)
-            };
-            ui.set_has_active_live_wp(live_now);
+            sync_active_wallpaper_pill(&ui, &cfg.borrow());
             ui.set_engine_paused(cfg.borrow().engine_paused);
             rebuild_gallery_model(&ui, &cfg.borrow(), &mut cache.borrow_mut());
-            ui.set_status_toast(format!("Removed: {}", wp.name).into());
+            show_toast(&ui, &toast_timer, format!("Removed: {}", wp.name), false);
         });
     }
 
     {
         let cfg = cfg.clone();
         let cache = cache.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_rescan_library(move || {
             let new_cfg = match send_command(&EngineCommand::RescanLibrary) {
@@ -842,7 +1028,7 @@ fn main() -> Result<(), slint::PlatformError> {
             *cfg.borrow_mut() = new_cfg;
             if let Some(ui) = ui_weak.upgrade() {
                 sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
-                ui.set_status_toast("Library rescanned".into());
+                show_toast(&ui, &toast_timer, "Library refreshed", false);
             }
         });
     }
@@ -898,6 +1084,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cust_defs = cust_lively_defs.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_reset_cust_settings(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
@@ -920,7 +1107,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(wp) = wp_opt {
                 open_customize_for_wp(&ui, &cfg.borrow(), &wp, &cust_defs);
             }
-            ui.set_status_toast("Wallpaper settings reset".into());
+            show_toast(&ui, &toast_timer, "Wallpaper settings reset", false);
         });
     }
 
@@ -1084,26 +1271,34 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     {
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
-        ui.on_browse_import_folder(move || {
+        ui.on_browse_import_web_folder(move || {
             if let (Some(dir), Some(ui)) = (
-                pick_folder_dialog("Select Web Wallpaper or Collection Folder"),
+                pick_folder_dialog("Select Web Wallpaper Folder (index.html / project.json)"),
                 ui_weak.upgrade(),
             ) {
-                populate_import_modal_from_path(&ui, &dir);
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        ui.on_import_collection_folder(move || {
-            if let (Some(dir), Some(ui)) = (
-                pick_folder_dialog("Select Wallpaper Folder or Collection to Import into Library"),
-                ui_weak.upgrade(),
-            ) {
-                populate_import_modal_from_path(&ui, &dir);
-                ui.set_import_modal_open(true);
+                match validate_web_wallpaper_folder(&dir) {
+                    Ok((title, entry)) => {
+                        ui.set_import_source_path(dir.display().to_string().into());
+                        ui.set_import_source_name(title.into());
+                        ui.set_import_source_meta(format!("Web Wallpaper Folder · Entry: {entry}").into());
+                        ui.set_import_is_video(false);
+                        ui.set_import_duration_s(0.0);
+                        ui.set_import_trim_start(0.0);
+                        ui.set_import_trim_end(0.0);
+                        ui.set_import_status("".into());
+                        ui.set_import_progress(0.0);
+                    }
+                    Err(msg) => {
+                        ui.set_import_source_path("".into());
+                        ui.set_import_source_name("".into());
+                        ui.set_import_source_meta("".into());
+                        ui.set_import_is_video(false);
+                        ui.set_import_status(msg.clone().into());
+                        show_toast(&ui, &toast_timer, msg, true);
+                    }
+                }
             }
         });
     }
@@ -1113,6 +1308,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui: slint::Weak<AppWindow>,
         cfg: Rc<RefCell<AppConfig>>,
         cache: Rc<RefCell<StudioCache>>,
+        toast_timer: Rc<Timer>,
     }
     thread_local! {
         static IMPORT_BRIDGE: RefCell<Option<ImportFinishBridge>> = const { RefCell::new(None) };
@@ -1122,6 +1318,7 @@ fn main() -> Result<(), slint::PlatformError> {
             ui: ui.as_weak(),
             cfg: cfg.clone(),
             cache: cache.clone(),
+            toast_timer: toast_timer.clone(),
         });
     });
 
@@ -1202,7 +1399,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 } else {
                                     format!("Imported {count} wallpapers to Library!")
                                 };
-                                ui.set_status_toast(msg.into());
+                                show_toast(&ui, &br.toast_timer, msg, false);
                             }
                             Err(e) => {
                                 ui.set_import_status(format!("Failed: {e}").into());
@@ -1287,6 +1484,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cache = cache.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_reset_performance_defaults(move || {
             {
@@ -1297,18 +1495,19 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             if let Some(ui) = ui_weak.upgrade() {
                 sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
-                ui.set_status_toast("Performance rules reset to defaults".into());
+                show_toast(&ui, &toast_timer, "Performance rules reset to defaults", false);
             }
         });
     }
 
     {
         let telem_cache = telem_cache.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_trim_memory(move || {
             let _ = send_command(&EngineCommand::TrimMemory);
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_status_toast("Engine working set trimmed".into());
+                show_toast(&ui, &toast_timer, "Engine working set trimmed", false);
                 refresh_telemetry(&ui, &mut telem_cache.borrow_mut(), true);
             }
         });
@@ -1317,73 +1516,187 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_open_library_folder(move || {
         let dir = library_dir();
         let _ = std::fs::create_dir_all(&dir);
-        open_shell_path(&dir.display().to_string());
+        open_and_select_in_explorer(&dir);
+    });
+
+    // Zero-freeze Async Library Migration bridge (runs copy/verify/rollback on worker thread)
+    struct LibraryMoveBridge {
+        ui: slint::Weak<AppWindow>,
+        cfg: Rc<RefCell<AppConfig>>,
+        cache: Rc<RefCell<StudioCache>>,
+        telem_cache: Rc<RefCell<TelemetryUiCache>>,
+        toast_timer: Rc<Timer>,
+        watcher: Rc<RefCell<Option<LibraryWatcher>>>,
+        watcher_notify: Arc<dyn Fn() + Send + Sync>,
+    }
+    thread_local! {
+        static LIB_MOVE_BRIDGE: RefCell<Option<LibraryMoveBridge>> = const { RefCell::new(None) };
+    }
+    LIB_MOVE_BRIDGE.with(|b| {
+        *b.borrow_mut() = Some(LibraryMoveBridge {
+            ui: ui.as_weak(),
+            cfg: cfg.clone(),
+            cache: cache.clone(),
+            telem_cache: telem_cache.clone(),
+            toast_timer: toast_timer.clone(),
+            watcher: watcher_holder.clone(),
+            watcher_notify: watcher_notify.clone(),
+        });
+    });
+
+    fn spawn_async_library_move(target: Option<PathBuf>) {
+        LIB_MOVE_BRIDGE.with(|b| {
+            let borrow = b.borrow();
+            let Some(br) = borrow.as_ref() else { return };
+            let Some(ui) = br.ui.upgrade() else { return };
+            if ui.get_library_move_busy() {
+                return;
+            }
+
+            // Capture active wallpaper so we release file handles cleanly and resume seamlessly after move
+            let prev_mon_idx = ui.get_active_monitor_index().max(0) as u32;
+            let (prev_wp_id, was_paused, mut cfg_clone) = {
+                let c = br.cfg.borrow();
+                let active_id = c
+                    .monitors
+                    .first()
+                    .map(|m| m.wallpaper_id.clone())
+                    .filter(|id| !id.is_empty() && id != "none" && id != "static-system");
+                (active_id, c.engine_paused, c.clone())
+            };
+
+            // Pause directory watcher & release open engine file handles inside the old folder
+            *br.watcher.borrow_mut() = None;
+            if prev_wp_id.is_some() {
+                let _ = send_command(&EngineCommand::StopWallpaper {
+                    monitor_index: prev_mon_idx,
+                });
+            }
+
+            ui.set_library_move_busy(true);
+            ui.set_library_move_progress(0.03);
+            ui.set_library_move_status("Preparing wallpaper library migration...".into());
+
+            let prog_ui = ui.as_weak();
+            let _ = std::thread::Builder::new()
+                .name("library-move".into())
+                .spawn(move || {
+                    if prev_wp_id.is_some() {
+                        // Give DXVA / WebView2 a brief beat to finish releasing handles
+                        std::thread::sleep(Duration::from_millis(220));
+                    }
+                    let is_reset = target.is_none();
+                    let res = move_library_directory_with_progress(
+                        &mut cfg_clone,
+                        target,
+                        |progress, msg| {
+                            let w = prog_ui.clone();
+                            let s = msg.to_string();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(u) = w.upgrade() {
+                                    u.set_library_move_progress(progress);
+                                    u.set_library_move_status(s.into());
+                                }
+                            });
+                        },
+                    );
+                    if res.is_ok() {
+                        let _ = cfg_clone.rescan_library();
+                    }
+
+                    let _ = slint::invoke_from_event_loop(move || {
+                        LIB_MOVE_BRIDGE.with(|b| {
+                            let borrow = b.borrow();
+                            let Some(br) = borrow.as_ref() else { return };
+                            let Some(ui) = br.ui.upgrade() else { return };
+                            ui.set_library_move_busy(false);
+                            ui.set_library_move_progress(0.0);
+                            ui.set_library_move_status("".into());
+
+                            match res {
+                                Ok(new_path) => {
+                                    *br.cfg.borrow_mut() = cfg_clone.clone();
+                                    let _ = send_command(&EngineCommand::ApplyFullConfig(
+                                        cfg_clone.clone(),
+                                    ));
+                                    if let Some(wp_id) = prev_wp_id {
+                                        let _ = send_command(&EngineCommand::ApplyWallpaper {
+                                            monitor_index: prev_mon_idx,
+                                            wallpaper_id: wp_id,
+                                        });
+                                        if was_paused {
+                                            let _ = send_command(&EngineCommand::SetPaused(true));
+                                        }
+                                    }
+                                    br.cache.borrow_mut().clear_all();
+                                    sync_library_path_ui(&ui);
+                                    sync_ui_from_config(
+                                        &ui,
+                                        &br.cfg.borrow(),
+                                        &mut br.cache.borrow_mut(),
+                                    );
+                                    restart_library_watcher(
+                                        &br.watcher,
+                                        &br.cfg.borrow(),
+                                        &br.watcher_notify,
+                                    );
+                                    refresh_telemetry(
+                                        &ui,
+                                        &mut br.telem_cache.borrow_mut(),
+                                        true,
+                                    );
+                                    let msg = if is_reset {
+                                        "Library restored to default folder".to_string()
+                                    } else {
+                                        format!("Library moved to {}", new_path.display())
+                                    };
+                                    show_toast(&ui, &br.toast_timer, msg, false);
+                                }
+                                Err(e) => {
+                                    if let Some(wp_id) = prev_wp_id {
+                                        let _ = send_command(&EngineCommand::ApplyWallpaper {
+                                            monitor_index: prev_mon_idx,
+                                            wallpaper_id: wp_id,
+                                        });
+                                        if was_paused {
+                                            let _ = send_command(&EngineCommand::SetPaused(true));
+                                        }
+                                    }
+                                    restart_library_watcher(
+                                        &br.watcher,
+                                        &br.cfg.borrow(),
+                                        &br.watcher_notify,
+                                    );
+                                    show_toast(
+                                        &ui,
+                                        &br.toast_timer,
+                                        format!("Move failed: {e}"),
+                                        true,
+                                    );
+                                }
+                            }
+                        });
+                    });
+                });
+        });
+    }
+
+    ui.on_move_library_folder(move || {
+        if let Some(new_dir) = pick_folder_dialog("Choose New Wallpaper Library Folder") {
+            spawn_async_library_move(Some(new_dir));
+        }
+    });
+
+    ui.on_reset_library_folder(move || {
+        spawn_async_library_move(None);
     });
 
     {
         let cfg = cfg.clone();
         let cache = cache.clone();
-        let ui_weak = ui.as_weak();
-        ui.on_move_library_folder(move || {
-            let Some(new_dir) = pick_folder_dialog("Choose New Wallpaper Library Folder") else {
-                return;
-            };
-            let res = {
-                let mut c = cfg.borrow_mut();
-                move_library_directory(&mut c, Some(new_dir)).map(|p| {
-                    let _ = c.rescan_library();
-                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-                    p
-                })
-            };
-            if let Some(ui) = ui_weak.upgrade() {
-                match res {
-                    Ok(p) => {
-                        cache.borrow_mut().clear_all();
-                        sync_library_path_ui(&ui);
-                        sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
-                        ui.set_status_toast(format!("Library moved to {}", p.display()).into());
-                    }
-                    Err(e) => {
-                        ui.set_status_toast(format!("Move failed: {e}").into());
-                    }
-                }
-            }
-        });
-    }
-
-    {
-        let cfg = cfg.clone();
-        let cache = cache.clone();
-        let ui_weak = ui.as_weak();
-        ui.on_reset_library_folder(move || {
-            let res = {
-                let mut c = cfg.borrow_mut();
-                move_library_directory(&mut c, None).map(|p| {
-                    let _ = c.rescan_library();
-                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-                    p
-                })
-            };
-            if let Some(ui) = ui_weak.upgrade() {
-                match res {
-                    Ok(_) => {
-                        cache.borrow_mut().clear_all();
-                        sync_library_path_ui(&ui);
-                        sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
-                        ui.set_status_toast("Library moved back to app folder".into());
-                    }
-                    Err(e) => {
-                        ui.set_status_toast(format!("Reset failed: {e}").into());
-                    }
-                }
-            }
-        });
-    }
-
-    {
-        let cfg = cfg.clone();
-        let cache = cache.clone();
+        let toast_timer = toast_timer.clone();
+        let watcher_holder = watcher_holder.clone();
+        let watcher_notify = watcher_notify.clone();
         let ui_weak = ui.as_weak();
         ui.on_add_watched_folder(move || {
             if let Some(dir) = pick_folder_dialog("Add Wallpaper Watch Folder") {
@@ -1396,9 +1709,10 @@ fn main() -> Result<(), slint::PlatformError> {
                         let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
                     }
                 }
+                restart_library_watcher(&watcher_holder, &cfg.borrow(), &watcher_notify);
                 if let Some(ui) = ui_weak.upgrade() {
                     sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
-                    ui.set_status_toast("Watched folder added".into());
+                    show_toast(&ui, &toast_timer, "Watched folder linked (auto-sync active)", false);
                 }
             }
         });
@@ -1407,6 +1721,8 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cache = cache.clone();
+        let watcher_holder = watcher_holder.clone();
+        let watcher_notify = watcher_notify.clone();
         let ui_weak = ui.as_weak();
         ui.on_remove_watched_folder(move |idx| {
             {
@@ -1417,6 +1733,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
                 }
             }
+            restart_library_watcher(&watcher_holder, &cfg.borrow(), &watcher_notify);
             if let Some(ui) = ui_weak.upgrade() {
                 sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
             }
@@ -1426,21 +1743,32 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cache = cache.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_clear_preview_cache(move || {
             let _ = std::fs::remove_dir_all(thumb_cache_dir());
             cache.borrow_mut().clear_all();
             if let Some(ui) = ui_weak.upgrade() {
                 rebuild_gallery_model(&ui, &cfg.borrow(), &mut cache.borrow_mut());
-                ui.set_status_toast("Preview cache cleared".into());
+                show_toast(&ui, &toast_timer, "Preview cache cleared", false);
             }
         });
     }
 
     {
         let cfg = cfg.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_check_updates(move |repo| {
+            // Microsoft Store builds never run background auto-checks; redirect straight to Store PDP
+            if is_msix_packaged() {
+                let store_uri = format!("ms-windows-store://pdp/?ProductId={STORE_PRODUCT_ID}");
+                open_shell_path(&store_uri);
+                if let Some(ui) = ui_weak.upgrade() {
+                    show_toast(&ui, &toast_timer, "Opening Microsoft Store updates...", false);
+                }
+                return;
+            }
             let repo_str = repo.to_string();
             {
                 let mut c = cfg.borrow_mut();
@@ -1484,12 +1812,19 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     {
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_copy_diagnostics(move || {
             if let Some(ui) = ui_weak.upgrade() {
+                let edition = if ui.get_is_store_build() {
+                    "Microsoft Store (MSIX)"
+                } else {
+                    "Standalone Open Source (GPL-3.0)"
+                };
                 let diag = format!(
-                    "LivelyDreams {}\nDesktop: {}\nBackend: {}\nRAM: {} (WS: {})\nCPU: {}\nGPU: {} (Sys: {})\nThreads: {}",
+                    "LivelyDreams {} ({})\nDesktop: {}\nBackend: {}\nRAM: {} (WS: {})\nCPU: {}\nGPU: {} (Sys: {})\nThreads: {}",
                     ui.get_app_version(),
+                    edition,
                     ui.get_desktop_mode_label(),
                     ui.get_backend_label(),
                     ui.get_ram_private_label(),
@@ -1500,7 +1835,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.get_threads_label()
                 );
                 copy_to_clipboard(&diag);
-                ui.set_status_toast("Diagnostics copied to clipboard".into());
+                show_toast(&ui, &toast_timer, "Diagnostics copied to clipboard", false);
             }
         });
     }
@@ -1509,6 +1844,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cust_defs = cust_lively_defs.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_picker_chosen(move |target, idx| {
             let Some(ui) = ui_weak.upgrade() else { return };
@@ -1545,13 +1881,28 @@ fn main() -> Result<(), slint::PlatformError> {
             match t {
                 "theme" => {
                     let dark = idx == 0;
-                    {
+                    let (backdrop, icon) = {
                         let mut c = cfg.borrow_mut();
+                        c.theme_preset = AppThemePreset::Default;
                         c.dark_theme = dark;
                         let _ = c.save();
-                    }
+                        let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                        (c.backdrop_mode, c.app_icon)
+                    };
+                    ui.set_theme_preset(0);
                     ui.set_dark_theme(dark);
-                    apply_win11_window_chrome(dark);
+                    apply_win11_window_chrome(AppThemePreset::Default, dark, backdrop, icon);
+                }
+                "backdrop-mode" => {
+                    let mode = WindowBackdropMode::from_index(idx);
+                    let (preset, dark, icon) = {
+                        let mut c = cfg.borrow_mut();
+                        c.backdrop_mode = mode;
+                        let _ = c.save();
+                        (c.theme_preset, c.dark_theme, c.app_icon)
+                    };
+                    ui.set_backdrop_mode_index(mode.index());
+                    apply_win11_window_chrome(preset, dark, mode, icon);
                 }
                 "studio-renderer" => {
                     ui.set_studio_renderer_index(idx);
@@ -1562,7 +1913,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         _ => StudioRendererMode::Adaptive,
                     };
                     let _ = c.save();
-                    ui.set_status_toast("Renderer change applies on next launch".into());
+                    show_toast(&ui, &toast_timer, "Renderer change applies on next launch", false);
                 }
                 "fullscreen-action" => {
                     ui.set_fullscreen_action_index(idx);
@@ -1696,6 +2047,12 @@ fn main() -> Result<(), slint::PlatformError> {
 
 fn sync_ui_from_config(ui: &AppWindow, cfg: &AppConfig, cache: &mut StudioCache) {
     ui.set_dark_theme(cfg.dark_theme);
+    ui.set_theme_preset(cfg.theme_preset.index());
+    ui.set_backdrop_mode_index(cfg.backdrop_mode.index());
+    let op = cfg.surface_opacity.clamp(70, 100);
+    ui.set_surface_opacity_pct(op as i32);
+    ui.set_surface_alpha(op as f32 / 100.0);
+    ui.set_app_icon_index(cfg.app_icon.index());
     ui.set_accent_color(parse_slint_color(&cfg.accent_hex));
     ui.set_engine_paused(cfg.engine_paused);
     ui.set_start_with_windows(cfg.start_engine_with_windows);
@@ -1761,15 +2118,65 @@ fn sync_ui_from_config(ui: &AppWindow, cfg: &AppConfig, cache: &mut StudioCache)
         .collect();
     ui.set_watched_folders(ModelRc::new(VecModel::from(folders)));
 
-    let active_wp_is_live = cfg
+    sync_active_wallpaper_pill(ui, cfg);
+    rebuild_gallery_model(ui, cfg, cache);
+}
+
+fn sync_active_wallpaper_pill(ui: &AppWindow, cfg: &AppConfig) {
+    let active_wp = cfg
         .monitors
         .first()
-        .and_then(|m| cfg.wallpapers.iter().find(|w| w.id == m.wallpaper_id))
-        .map(|w| w.kind != WallpaperKind::StaticImage)
-        .unwrap_or(false);
-    ui.set_has_active_live_wp(active_wp_is_live);
+        .and_then(|m| cfg.wallpapers.iter().find(|w| w.id == m.wallpaper_id));
+    if let Some(wp) = active_wp {
+        let is_live = wp.kind != WallpaperKind::StaticImage && wp.id != "none";
+        ui.set_has_active_live_wp(is_live);
+        ui.set_active_wp_label(if is_live { wp.name.clone().into() } else { "".into() });
+    } else {
+        ui.set_has_active_live_wp(false);
+        ui.set_active_wp_label("".into());
+    }
+}
 
-    rebuild_gallery_model(ui, cfg, cache);
+fn show_toast(ui: &AppWindow, timer: &Rc<Timer>, msg: impl Into<String>, is_error: bool) {
+    timer.stop();
+    ui.set_toast_is_error(is_error);
+    ui.set_status_toast(msg.into().into());
+    let w = ui.as_weak();
+    let ms = if is_error { 5200 } else { 3600 };
+    timer.start(TimerMode::SingleShot, Duration::from_millis(ms), move || {
+        if let Some(u) = w.upgrade() {
+            if !u.get_toast_hovered() {
+                u.set_status_toast("".into());
+                u.set_toast_is_error(false);
+            }
+        }
+    });
+}
+
+fn restart_library_watcher(
+    holder: &Rc<RefCell<Option<LibraryWatcher>>>,
+    cfg: &AppConfig,
+    notify: &Arc<dyn Fn() + Send + Sync>,
+) {
+    *holder.borrow_mut() = None;
+    let mut dirs = vec![library_dir()];
+    for f in &cfg.wallpaper_folders {
+        let pb = PathBuf::from(f);
+        if pb.is_dir() && !dirs.iter().any(|d| d.eq(&pb)) {
+            dirs.push(pb);
+        }
+    }
+    *holder.borrow_mut() = Some(LibraryWatcher::start(dirs, notify.clone()));
+}
+
+fn set_process_app_user_model_id() {
+    let wide: Vec<u16> = APP_USER_MODEL_ID
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(PCWSTR(wide.as_ptr()));
+    }
 }
 
 fn sync_library_path_ui(ui: &AppWindow) {
@@ -2100,14 +2507,17 @@ fn populate_import_modal_from_path(ui: &AppWindow, path: &Path) {
         ui.set_import_source_meta(meta.into());
         ui.set_import_duration_s(0.0);
     } else if path.is_dir() {
-        if is_collection_folder(path) {
-            let count = collect_importable_items(path).len();
-            ui.set_import_source_meta(
-                format!("Collection Folder ({count} wallpapers · copies & generates GIF previews)")
-                    .into(),
-            );
-        } else {
-            ui.set_import_source_meta("HTML / WebGL Wallpaper Folder".into());
+        match validate_web_wallpaper_folder(path) {
+            Ok((title, entry)) => {
+                ui.set_import_source_name(title.into());
+                ui.set_import_source_meta(format!("Web Wallpaper Folder · Entry: {entry}").into());
+            }
+            Err(msg) => {
+                ui.set_import_source_path("".into());
+                ui.set_import_source_name("".into());
+                ui.set_import_source_meta("".into());
+                ui.set_import_status(msg.into());
+            }
         }
         ui.set_import_duration_s(0.0);
     } else {
@@ -2121,6 +2531,7 @@ fn apply_wallpaper_by_index(
     cfg: &Rc<RefCell<AppConfig>>,
     cache: &Rc<RefCell<StudioCache>>,
     telem_cache: &Rc<RefCell<TelemetryUiCache>>,
+    toast_timer: &Rc<Timer>,
     idx: i32,
     mon_idx: u32,
 ) {
@@ -2140,9 +2551,9 @@ fn apply_wallpaper_by_index(
         wallpaper_id: wp.id.clone(),
     });
     ui.set_engine_paused(false);
-    ui.set_has_active_live_wp(wp.kind != WallpaperKind::StaticImage);
+    sync_active_wallpaper_pill(ui, &cfg.borrow());
     rebuild_gallery_model(ui, &cfg.borrow(), &mut cache.borrow_mut());
-    ui.set_status_toast(format!("Applied: {}", wp.name).into());
+    show_toast(ui, toast_timer, format!("Applied: {}", wp.name), false);
     refresh_telemetry(ui, &mut telem_cache.borrow_mut(), true);
 }
 
@@ -2361,21 +2772,48 @@ fn parse_slint_color(hex: &str) -> Color {
     Color::from_rgb_u8(56, 189, 248)
 }
 
-fn apply_win11_window_chrome(dark: bool) {
+fn apply_win11_window_chrome(
+    preset: AppThemePreset,
+    dark: bool,
+    backdrop: WindowBackdropMode,
+    icon_style: AppIconStyle,
+) {
+    let is_dark = preset.is_additional() || dark;
+    // BGR COLORREF matching Theme.bg-canvas, text-primary, and border across all 7 themes
+    let (caption, text, border): (u32, u32, u32) = match preset {
+        AppThemePreset::MidnightBlue => (0x001A100C, 0x00F9F5F1, 0x003B2A1E),
+        AppThemePreset::OledBlack => (0x00000000, 0x00FAFAFA, 0x00262626),
+        AppThemePreset::NordFrost => (0x00332924, 0x00F4EFEC, 0x0052423B),
+        AppThemePreset::SynthwaveGlass => (0x001F0B11, 0x00FFF5FA, 0x004A1B28),
+        AppThemePreset::EmeraldSlate => (0x00111409, 0x00F5FDEC, 0x00272E18),
+        AppThemePreset::Default if dark => (0x001C1C1C, 0x00F5F5F5, 0x00333333),
+        AppThemePreset::Default => (0x00F3F3F3, 0x001B1818, 0x00DCDCDC),
+    };
+    let backdrop_val: i32 = match backdrop {
+        WindowBackdropMode::Mica => 2,
+        WindowBackdropMode::Acrylic => 3,
+        WindowBackdropMode::Tabbed => 4,
+        WindowBackdropMode::Solid => 1,
+    };
+    let icon_res_id = icon_style.resource_id();
+
     unsafe {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("LivelyDreams")) {
             if !hwnd.0.is_null() {
-                let val: i32 = if dark { 1 } else { 0 };
+                let val: i32 = if is_dark { 1 } else { 0 };
                 let _ = DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_USE_IMMERSIVE_DARK_MODE,
                     &val as *const i32 as *const c_void,
                     4,
                 );
-                // BGR COLORREF matching Theme.bg-canvas (#0C101A dark / #F3F5F9 light)
-                let caption: u32 = if dark { 0x001A100C } else { 0x00F9F5F3 };
-                let text: u32 = if dark { 0x00FBF6F3 } else { 0x002A170F };
-                let border: u32 = if dark { 0x0033241A } else { 0x00DCE2EC };
+                // Windows 11 22H2+ DWMWA_SYSTEMBACKDROP_TYPE (38): Mica / Acrylic / Mica Alt / Solid
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWINDOWATTRIBUTE(38),
+                    &backdrop_val as *const i32 as *const c_void,
+                    4,
+                );
                 let _ = DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_CAPTION_COLOR,
@@ -2395,7 +2833,7 @@ fn apply_win11_window_chrome(dark: bool) {
                     4,
                 );
 
-                // Force crisp multi-res embedded app.ico (resource ID 1) onto window title bar & Alt+Tab!
+                // Apply active custom colorful multi-res .ico (resource ID 1..=6) to title bar & taskbar!
                 if let Ok(hinst) = GetModuleHandleW(None) {
                     let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
                     let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
@@ -2403,7 +2841,7 @@ fn apply_win11_window_chrome(dark: bool) {
                     let bg_h = GetSystemMetrics(SM_CYICON).max(32);
                     if let Ok(h_sm) = LoadImageW(
                         hinst,
-                        PCWSTR(1usize as *const u16),
+                        PCWSTR(icon_res_id as *const u16),
                         IMAGE_ICON,
                         sm_w,
                         sm_h,
@@ -2420,7 +2858,7 @@ fn apply_win11_window_chrome(dark: bool) {
                     }
                     if let Ok(h_bg) = LoadImageW(
                         hinst,
-                        PCWSTR(1usize as *const u16),
+                        PCWSTR(icon_res_id as *const u16),
                         IMAGE_ICON,
                         bg_w,
                         bg_h,
