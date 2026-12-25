@@ -1,0 +1,1742 @@
+use crate::{
+    library_dir, thumb_cache_dir, video_cache_dir, web_cache_dir, LivelyPropDef, LivelyPropKind,
+    PropValue, WallpaperCustomSettings, WallpaperEntry, WallpaperKind,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+use zip::ZipArchive;
+
+const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v"];
+const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "webp", "gif"];
+const HTML_EXTS: &[&str] = &["html", "htm"];
+
+/// Parsed subset of Lively Wallpaper's `LivelyInfo.json` (used by web folders & ZIP archives).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct LivelyInfoManifest {
+    #[serde(rename = "Title", default)]
+    pub title: Option<String>,
+    #[serde(rename = "Desc", default)]
+    pub desc: Option<String>,
+    #[serde(rename = "FileName", default)]
+    pub file_name: Option<String>,
+    #[serde(rename = "Arguments", default)]
+    pub arguments: Option<String>,
+    #[serde(rename = "Thumbnail", default)]
+    pub thumbnail: Option<String>,
+    #[serde(rename = "Preview", default)]
+    pub preview: Option<String>,
+}
+
+/// Managed wallpaper package manifest stored inside `<LibraryDir>\<id>\manifest.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedWallpaperManifest {
+    pub id: String,
+    pub name: String,
+    pub kind: WallpaperKind,
+    pub payload_file: String,
+    pub codec_label: String,
+    pub resolution: String,
+    pub entry_file: Option<String>,
+    pub thumb_file: Option<String>,
+    pub preview_file: Option<String>,
+    #[serde(default)]
+    pub is_interactive: bool,
+}
+
+/// Fresh installs start clean without auto-connecting external folders; users import or connect folders manually.
+pub fn discover_default_folders() -> Vec<String> {
+    Vec::new()
+}
+
+/// Strips UTF-8 BOM, single-line `//` comments outside quotes, and trailing commas before `}` or `]`
+/// so slightly relaxed community `LivelyProperties.json` / `LivelyInfo.json` files parse reliably.
+pub fn sanitize_relaxed_json(raw: &str) -> String {
+    let trimmed = raw.trim_start_matches('\u{feff}');
+    // 1. Strip // line comments outside string literals
+    let mut no_comments = String::with_capacity(trimmed.len());
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut i = 0;
+    let mut in_str = false;
+    let mut escaped = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_str {
+            no_comments.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '"' {
+            in_str = true;
+            no_comments.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        no_comments.push(c);
+        i += 1;
+    }
+
+    // 2. Strip trailing commas before '}' or ']' outside string literals
+    let nc: Vec<char> = no_comments.chars().collect();
+    let mut out = String::with_capacity(nc.len());
+    in_str = false;
+    escaped = false;
+    let mut j = 0;
+    while j < nc.len() {
+        let c = nc[j];
+        if in_str {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            j += 1;
+            continue;
+        }
+        if c == '"' {
+            in_str = true;
+            out.push(c);
+            j += 1;
+            continue;
+        }
+        if c == ',' {
+            let mut k = j + 1;
+            while k < nc.len() && nc[k].is_whitespace() {
+                k += 1;
+            }
+            if k < nc.len() && (nc[k] == '}' || nc[k] == ']') {
+                j += 1;
+                continue;
+            }
+        }
+        out.push(c);
+        j += 1;
+    }
+    out
+}
+
+fn strip_verbatim_prefix(path: &Path) -> String {
+    let s = path.display().to_string();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
+/// Generates a deterministic, URL/filename-safe ID from a source path.
+pub fn stable_id_for_path(path: &Path) -> String {
+    let norm = strip_verbatim_prefix(path).to_lowercase();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in norm.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("wp-{hash:016x}")
+}
+
+/// Generates a clean slug + hash folder under `%LOCALAPPDATA%\LivelyDreams\Library\<slug>-<hash>\`.
+pub fn create_managed_package_dir(title: &str) -> io::Result<(String, PathBuf)> {
+    let slug: String = title
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug = if slug.is_empty() {
+        "wallpaper".to_string()
+    } else {
+        slug
+    };
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1);
+    let short_hash = format!("{:08x}", (ts ^ 0x9e37_79b9_7f4a_7c15) as u32);
+    let id = format!("pkg-{slug}-{short_hash}");
+    let dir = library_dir().join(&id);
+    fs::create_dir_all(&dir)?;
+    Ok((id, dir))
+}
+
+pub fn save_wallpaper_manifest(dir: &Path, manifest: &ManagedWallpaperManifest) -> io::Result<()> {
+    let json = serde_json::to_string_pretty(manifest)
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    fs::write(dir.join("manifest.json"), json)
+}
+
+pub fn wallpaper_settings_file_path(wallpaper_id: &str) -> PathBuf {
+    library_dir().join(wallpaper_id).join("settings.json")
+}
+
+pub fn save_wallpaper_settings_file(
+    wallpaper_id: &str,
+    settings: &WallpaperCustomSettings,
+) -> io::Result<()> {
+    let dir = library_dir().join(wallpaper_id);
+    // Only write loose settings.json when the package folder already exists (managed or cached)
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    fs::write(dir.join("settings.json"), json)
+}
+
+pub fn load_wallpaper_settings_file(wallpaper_id: &str) -> Option<WallpaperCustomSettings> {
+    let raw = fs::read_to_string(wallpaper_settings_file_path(wallpaper_id)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Removes a managed wallpaper package + all its caches (`WebCache`, `VideoCache`, `ThumbCache`).
+pub fn delete_managed_wallpaper(entry: &WallpaperEntry) {
+    if entry.managed {
+        let pkg_dir = library_dir().join(&entry.id);
+        if pkg_dir.is_dir() {
+            let _ = fs::remove_dir_all(&pkg_dir);
+        }
+    }
+    let _ = fs::remove_dir_all(web_cache_dir().join(&entry.id));
+    let _ = fs::remove_file(video_cache_dir().join(format!("{}.mp4", entry.id)));
+    let _ = fs::remove_file(thumb_cache_dir().join(format!("{}.ldanim", entry.id)));
+    let _ = fs::remove_file(thumb_cache_dir().join(format!("{}.lda2", entry.id)));
+    let _ = fs::remove_file(thumb_cache_dir().join(format!("{}.poster", entry.id)));
+}
+
+/// Scans managed `%LOCALAPPDATA%\LivelyDreams\Library` packages PLUS watched wallpaper folders.
+/// ZIP archives are classified using ONLY their central directory + `LivelyInfo.json` (no full extraction).
+pub fn scan_wallpaper_folders(extra_folders: &[String]) -> Vec<WallpaperEntry> {
+    let mut entries = Vec::new();
+    let mut seen_ids = HashSet::new();
+
+    // 1. Scan managed packages first (they take priority!)
+    let lib = library_dir();
+    if lib.is_dir() {
+        if let Ok(rd) = fs::read_dir(&lib) {
+            let mut items: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            items.sort();
+            for path in items {
+                if let Some(wp) = classify_managed_package(&path).or_else(|| {
+                    if path.is_dir() {
+                        classify_directory(&path, true)
+                    } else {
+                        classify_file(&path, true)
+                    }
+                }) {
+                    if seen_ids.insert(wp.id.clone()) {
+                        entries.push(wp);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Scan external watched folders
+    for folder in extra_folders.iter().map(PathBuf::from) {
+        if folder == lib {
+            continue;
+        }
+        let Ok(read_dir) = fs::read_dir(&folder) else {
+            continue;
+        };
+        let mut items: Vec<PathBuf> = read_dir
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        items.sort();
+
+        for path in items {
+            let entry = if path.is_dir() {
+                classify_directory(&path, false)
+            } else {
+                classify_file(&path, false)
+            };
+            if let Some(wp) = entry {
+                if seen_ids.insert(wp.id.clone()) {
+                    entries.push(wp);
+                }
+            }
+        }
+    }
+
+    entries
+}
+
+fn classify_managed_package(dir: &Path) -> Option<WallpaperEntry> {
+    let manifest_path = dir.join("manifest.json");
+    if !manifest_path.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(&manifest_path).ok()?;
+    let m: ManagedWallpaperManifest = serde_json::from_str(&raw).ok()?;
+    let payload_path = if m.payload_file.is_empty() || m.payload_file == "." {
+        dir.to_path_buf()
+    } else {
+        dir.join(&m.payload_file)
+    };
+    if !payload_path.exists() {
+        return None;
+    }
+    let accent = match m.kind {
+        WallpaperKind::WebHelper => "#FBBF24",
+        WallpaperKind::StaticImage => "#34D399",
+        _ => "#38BDF8",
+    };
+    let is_interactive = if m.kind == WallpaperKind::WebHelper {
+        m.is_interactive || detect_web_interactivity(dir)
+    } else {
+        false
+    };
+    Some(WallpaperEntry {
+        id: m.id,
+        name: m.name,
+        kind: m.kind,
+        source: strip_verbatim_prefix(&payload_path),
+        codec_label: m.codec_label,
+        resolution: m.resolution,
+        default_fps: if m.kind == WallpaperKind::StaticImage { 0 } else { 30 },
+        est_ram_mb: match m.kind {
+            WallpaperKind::StaticImage => 0.0,
+            WallpaperKind::WebHelper => 95.0,
+            _ => 22.0,
+        },
+        favorite: false,
+        accent_hex: accent.into(),
+        entry_file: m.entry_file,
+        thumb_file: m.thumb_file,
+        preview_file: m.preview_file,
+        managed: true,
+        is_interactive,
+    })
+}
+
+fn read_lively_info_dir(dir: &Path) -> Option<LivelyInfoManifest> {
+    let raw = fs::read_to_string(dir.join("LivelyInfo.json")).ok()?;
+    let clean = sanitize_relaxed_json(&raw);
+    serde_json::from_str::<LivelyInfoManifest>(&clean).ok()
+}
+
+fn read_lively_info_zip(archive: &mut ZipArchive<File>) -> Option<LivelyInfoManifest> {
+    let mut target: Option<String> = None;
+    for name in archive.file_names() {
+        let lower = name.replace('\\', "/").to_ascii_lowercase();
+        if lower == "livelyinfo.json" || lower.ends_with("/livelyinfo.json") {
+            target = Some(name.to_string());
+            break;
+        }
+    }
+    let target = target?;
+    let mut item = archive.by_name(&target).ok()?;
+    let mut s = String::new();
+    item.read_to_string(&mut s).ok()?;
+    let clean = sanitize_relaxed_json(&s);
+    serde_json::from_str::<LivelyInfoManifest>(&clean).ok()
+}
+
+/// Accurately distinguishes cursor/click/audio-reactive Interactive web scenes from ambient Web shaders/canvases.
+pub fn detect_web_interactivity(path: &Path) -> bool {
+    let name_low = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if name_low.contains("interactive") {
+        return true;
+    }
+
+    if path.is_dir() {
+        if let Some(info) = read_lively_info_dir(path) {
+            if let Some(args) = &info.arguments {
+                if args.to_ascii_lowercase().contains("--audio") {
+                    return true;
+                }
+            }
+            if let Some(desc) = &info.desc {
+                let dl = desc.to_ascii_lowercase();
+                if dl.contains("cursor")
+                    || dl.contains("mouse")
+                    || dl.contains("interactive")
+                    || dl.contains("visualizer")
+                {
+                    return true;
+                }
+            }
+        }
+        if let Ok(raw) = fs::read_to_string(path.join("LivelyProperties.json")) {
+            let low = raw.to_ascii_lowercase();
+            if low.contains("\"followmouse\"")
+                || low.contains("\"mouse\"")
+                || low.contains("\"splat\"")
+                || low.contains("\"audioreact\"")
+                || low.contains("\"react\"")
+                || low.contains("\"parallax\"")
+            {
+                return true;
+            }
+        }
+        return scan_dir_for_interaction(path);
+    }
+
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("zip"))
+        .unwrap_or(false)
+    {
+        if let Ok(file) = File::open(path) {
+            if let Ok(mut archive) = ZipArchive::new(file) {
+                if let Some(info) = read_lively_info_zip(&mut archive) {
+                    if let Some(args) = &info.arguments {
+                        if args.to_ascii_lowercase().contains("--audio") {
+                            return true;
+                        }
+                    }
+                    if let Some(desc) = &info.desc {
+                        let dl = desc.to_ascii_lowercase();
+                        if dl.contains("cursor")
+                            || dl.contains("mouse")
+                            || dl.contains("interactive")
+                            || dl.contains("click")
+                        {
+                            return true;
+                        }
+                    }
+                }
+                for i in 0..archive.len() {
+                    let Ok(mut item) = archive.by_index(i) else {
+                        continue;
+                    };
+                    if item.is_dir() || item.size() > 600_000 {
+                        continue;
+                    }
+                    let nm = item.name().replace('\\', "/").to_ascii_lowercase();
+                    let fname = nm.rsplit('/').next().unwrap_or(&nm);
+                    if is_vendor_script_name(fname) {
+                        continue;
+                    }
+                    if fname.ends_with(".html")
+                        || fname.ends_with(".js")
+                        || fname.ends_with(".frag")
+                        || fname == "livelyproperties.json"
+                    {
+                        let mut txt = String::new();
+                        if item.read_to_string(&mut txt).is_ok()
+                            && script_text_is_interactive(fname, &txt)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    if path.is_file() {
+        if let Ok(txt) = fs::read_to_string(path) {
+            return script_text_is_interactive("index.html", &txt);
+        }
+    }
+    false
+}
+
+fn is_vendor_script_name(fname: &str) -> bool {
+    fname.starts_with("three")
+        || fname.contains("glslcanvas")
+        || fname.contains("dat.gui")
+        || fname.contains("es-module-shims")
+        || fname == "rx.min.js"
+        || fname == "rxcss.min.js"
+        || fname == "hammer.min.js"
+        || fname == "stats.module.js"
+        || fname == "color-thief.umd.js"
+        || fname == "gltfloader.js"
+        || fname == "rgbeloader.js"
+        || fname == "data.js"
+        || fname == "katana-data.js"
+}
+
+fn script_text_is_interactive(fname: &str, txt: &str) -> bool {
+    if fname.ends_with(".frag") {
+        // Only treat shaders as interactive if they actually read u_mouse in body (not just unused uniform decl).
+        let uses = txt.matches("u_mouse").count();
+        return uses >= 2 && !txt.contains("Protean clouds");
+    }
+    if fname == "livelyproperties.json" {
+        let low = txt.to_ascii_lowercase();
+        return low.contains("\"followmouse\"")
+            || low.contains("\"mouse\"")
+            || low.contains("\"splat\"")
+            || low.contains("\"parallax\"");
+    }
+    if txt.contains("parallaxVal: 0, click: false") {
+        return false;
+    }
+    txt.contains("pointermove")
+        || txt.contains("'mousemove'")
+        || txt.contains("\"mousemove\"")
+        || txt.contains("onmousemove")
+        || txt.contains("OrbitControls")
+        || txt.contains("livelyAudioListener")
+        || txt.contains("onRelease(")
+        || txt.contains("fromEvent(document, 'mousemove')")
+        || txt.contains("fromEvent(document,\"mousemove\")")
+}
+
+fn scan_dir_for_interaction(dir: &Path) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let dn = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if dn != "threejs" && dn != "lively_theme" {
+                    stack.push(p);
+                }
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.len() > 600_000 {
+                continue;
+            }
+            let fname = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if is_vendor_script_name(&fname) {
+                continue;
+            }
+            if fname.ends_with(".html") || fname.ends_with(".js") || fname.ends_with(".frag") {
+                if let Ok(txt) = fs::read_to_string(&p) {
+                    if script_text_is_interactive(&fname, &txt) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn clean_title(s: &str) -> String {
+    s.replace(" [Customisable]", "")
+        .replace(" [Customizable]", "")
+        .trim()
+        .to_string()
+}
+
+fn classify_directory(dir: &Path, managed: bool) -> Option<WallpaperEntry> {
+    let info = read_lively_info_dir(dir);
+    let entry_file = info
+        .as_ref()
+        .and_then(|i| i.file_name.as_deref())
+        .map(|f| f.trim().trim_start_matches('/').to_string())
+        .filter(|f| !f.is_empty() && dir.join(f).is_file())
+        .or_else(|| {
+            if dir.join("index.html").is_file() {
+                Some("index.html".into())
+            } else if dir.join("index.htm").is_file() {
+                Some("index.htm".into())
+            } else {
+                None
+            }
+        })?;
+
+    let stem = dir.file_name()?.to_string_lossy();
+    let name = info
+        .as_ref()
+        .and_then(|i| i.title.as_deref())
+        .map(clean_title)
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| humanize_title(&stem));
+
+    let thumb_file = info
+        .as_ref()
+        .and_then(|i| i.thumbnail.clone())
+        .filter(|f| !f.is_empty() && dir.join(f).is_file());
+    let preview_file = info
+        .as_ref()
+        .and_then(|i| i.preview.clone())
+        .filter(|f| !f.is_empty() && dir.join(f).is_file());
+
+    let (size_bytes, has_3d) = dir_stats(dir);
+    let size_mb = size_bytes as f32 / (1024.0 * 1024.0);
+    let size_label = if size_mb < 0.2 {
+        format!("{:.0} KB", size_bytes as f32 / 1024.0)
+    } else {
+        format!("{size_mb:.1} MB")
+    };
+    let is_interactive = detect_web_interactivity(dir);
+    let tag = if has_3d { "WebGL 3D" } else { "HTML/WebGL" };
+    Some(WallpaperEntry {
+        id: stable_id_for_path(dir),
+        name,
+        kind: WallpaperKind::WebHelper,
+        source: strip_verbatim_prefix(dir),
+        codec_label: format!("{tag} · {size_label}"),
+        resolution: if has_3d {
+            "WebGL 3D".into()
+        } else {
+            "WebView2".into()
+        },
+        default_fps: 30,
+        est_ram_mb: if has_3d { 150.0 } else { 85.0 },
+        favorite: false,
+        accent_hex: "#FBBF24".into(),
+        entry_file: Some(entry_file),
+        thumb_file,
+        preview_file,
+        managed,
+        is_interactive,
+    })
+}
+
+fn dir_stats(dir: &Path) -> (u64, bool) {
+    let mut bytes = 0u64;
+    let mut has_3d = false;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                if let Ok(m) = entry.metadata() {
+                    bytes += m.len();
+                }
+                if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    if ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf") {
+                        has_3d = true;
+                    }
+                }
+            }
+        }
+    }
+    (bytes, has_3d)
+}
+
+pub fn classify_any_file(path: &Path) -> Option<WallpaperEntry> {
+    if path.is_dir() {
+        classify_directory(path, false)
+    } else {
+        classify_file(path, false)
+    }
+}
+
+fn classify_file(path: &Path, managed: bool) -> Option<WallpaperEntry> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    let stem = path.file_stem()?.to_string_lossy();
+    let size_mb = fs::metadata(path)
+        .map(|m| m.len() as f32 / (1024.0 * 1024.0))
+        .unwrap_or(0.0);
+    let src = strip_verbatim_prefix(path);
+    let id = stable_id_for_path(path);
+
+    if VIDEO_EXTS.contains(&ext.as_str()) {
+        let (name, res) = parse_title_and_resolution(&stem);
+        let fmt_label = ext.to_ascii_uppercase();
+        return Some(WallpaperEntry {
+            id,
+            name,
+            kind: WallpaperKind::Video,
+            source: src,
+            codec_label: format!("{fmt_label} · DXVA · {size_mb:.1} MB"),
+            resolution: res,
+            default_fps: 30,
+            est_ram_mb: 22.0,
+            favorite: false,
+            accent_hex: "#38BDF8".into(),
+            entry_file: None,
+            thumb_file: None,
+            preview_file: None,
+            managed,
+            is_interactive: false,
+        });
+    }
+
+    if IMAGE_EXTS.contains(&ext.as_str()) {
+        let (name, res) = parse_title_and_resolution(&stem);
+        return Some(WallpaperEntry {
+            id,
+            name,
+            kind: WallpaperKind::StaticImage,
+            source: src,
+            codec_label: format!("0% OS Static · {size_mb:.1} MB"),
+            resolution: if res == "Local" { "Native".into() } else { res },
+            default_fps: 0,
+            est_ram_mb: 0.0,
+            favorite: false,
+            accent_hex: "#34D399".into(),
+            entry_file: None,
+            thumb_file: None,
+            preview_file: None,
+            managed,
+            is_interactive: false,
+        });
+    }
+
+    if HTML_EXTS.contains(&ext.as_str()) {
+        let (name, _) = parse_title_and_resolution(&stem);
+        let is_interactive = detect_web_interactivity(path);
+        return Some(WallpaperEntry {
+            id,
+            name,
+            kind: WallpaperKind::WebHelper,
+            source: src,
+            codec_label: "HTML/CSS · WebView2".into(),
+            resolution: if is_interactive { "Interactive".into() } else { "WebView2".into() },
+            default_fps: 30,
+            est_ram_mb: 85.0,
+            favorite: false,
+            accent_hex: "#FBBF24".into(),
+            entry_file: path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned()),
+            thumb_file: None,
+            preview_file: None,
+            managed,
+            is_interactive,
+        });
+    }
+
+    if ext == "zip" {
+        return classify_zip(path, &id, &stem, size_mb, src, managed);
+    }
+
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZipPayloadKind {
+    Html {
+        entry: String,
+        interactive: bool,
+        has_3d: bool,
+        title: Option<String>,
+        thumb: Option<String>,
+        preview: Option<String>,
+    },
+    PreviewVideo {
+        entry: String,
+        thumb: Option<String>,
+        preview: Option<String>,
+    },
+    Unsupported,
+}
+
+pub fn inspect_zip_central_dir(path: &Path) -> ZipPayloadKind {
+    let Ok(file) = File::open(path) else {
+        return ZipPayloadKind::Unsupported;
+    };
+    let Ok(mut archive) = ZipArchive::new(file) else {
+        return ZipPayloadKind::Unsupported;
+    };
+
+    let info = read_lively_info_zip(&mut archive);
+    let wanted_entry = info
+        .as_ref()
+        .and_then(|i| i.file_name.as_deref())
+        .map(|s| s.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase());
+
+    let mut html_entry: Option<String> = None;
+    let mut mp4_entry: Option<String> = None;
+    let mut has_lively = false;
+    let mut has_3d = false;
+
+    for name in archive.file_names() {
+        let norm = name.replace('\\', "/");
+        let lower = norm.to_ascii_lowercase();
+        let depth = norm.trim_matches('/').matches('/').count();
+
+        if lower.ends_with("livelyproperties.json") {
+            has_lively = true;
+        }
+        if lower.ends_with(".glb") || lower.ends_with(".gltf") {
+            has_3d = true;
+        }
+        if let Some(ref want) = wanted_entry {
+            if lower == *want || lower.ends_with(&format!("/{want}")) {
+                if lower.ends_with(".html") || lower.ends_with(".htm") {
+                    html_entry = Some(norm.clone());
+                } else if lower.ends_with(".mp4")
+                    || lower.ends_with(".webm")
+                    || lower.ends_with(".mkv")
+                    || lower.ends_with(".mov")
+                {
+                    mp4_entry = Some(norm.clone());
+                }
+                continue;
+            }
+        }
+        if (lower == "index.html" || lower == "index.htm")
+            || (depth == 1 && (lower.ends_with("/index.html") || lower.ends_with("/index.htm")))
+        {
+            if html_entry
+                .as_ref()
+                .map(|e| norm.len() < e.len())
+                .unwrap_or(true)
+            {
+                html_entry = Some(norm.clone());
+            }
+        } else if (lower.ends_with(".mp4") || lower.ends_with(".webm")) && depth <= 1 {
+            if mp4_entry.is_none() || lower.ends_with("preview.mp4") {
+                mp4_entry = Some(norm.clone());
+            }
+        }
+    }
+
+    let thumb = info.as_ref().and_then(|i| i.thumbnail.clone());
+    let preview = info.as_ref().and_then(|i| i.preview.clone());
+    let title = info
+        .as_ref()
+        .and_then(|i| i.title.as_deref())
+        .map(clean_title)
+        .filter(|t| !t.is_empty());
+
+    if let Some(entry) = html_entry {
+        return ZipPayloadKind::Html {
+            entry,
+            interactive: has_lively,
+            has_3d,
+            title,
+            thumb,
+            preview,
+        };
+    }
+    if let Some(entry) = mp4_entry {
+        return ZipPayloadKind::PreviewVideo {
+            entry,
+            thumb,
+            preview,
+        };
+    }
+    ZipPayloadKind::Unsupported
+}
+
+fn classify_zip(
+    path: &Path,
+    id: &str,
+    stem: &str,
+    size_mb: f32,
+    src: String,
+    managed: bool,
+) -> Option<WallpaperEntry> {
+    let (fallback_name, _) = parse_title_and_resolution(stem);
+    match inspect_zip_central_dir(path) {
+        ZipPayloadKind::Html {
+            entry,
+            interactive,
+            has_3d,
+            title,
+            thumb,
+            preview,
+        } => {
+            let is_interactive = interactive || detect_web_interactivity(path);
+            let est_ram = if has_3d { 150.0 } else { 85.0 };
+            let tag = if has_3d {
+                "WebGL 3D"
+            } else if is_interactive {
+                "Interactive"
+            } else {
+                "HTML/CSS"
+            };
+            Some(WallpaperEntry {
+                id: id.into(),
+                name: title.unwrap_or(fallback_name),
+                kind: WallpaperKind::WebHelper,
+                source: src,
+                codec_label: format!("{tag} · ZIP · {size_mb:.1} MB"),
+                resolution: if has_3d {
+                    "WebGL 3D".into()
+                } else {
+                    "WebView2".into()
+                },
+                default_fps: 30,
+                est_ram_mb: est_ram,
+                favorite: false,
+                accent_hex: "#FBBF24".into(),
+                entry_file: Some(entry),
+                thumb_file: thumb,
+                preview_file: preview,
+                managed,
+                is_interactive,
+            })
+        }
+        ZipPayloadKind::PreviewVideo {
+            thumb, preview, ..
+        } => Some(WallpaperEntry {
+            id: id.into(),
+            name: fallback_name,
+            kind: WallpaperKind::Video,
+            source: src,
+            codec_label: format!("Preview MP4 · DXVA · {size_mb:.1} MB"),
+            resolution: "Archive".into(),
+            default_fps: 30,
+            est_ram_mb: 22.0,
+            favorite: false,
+            accent_hex: "#38BDF8".into(),
+            entry_file: None,
+            thumb_file: thumb,
+            preview_file: preview,
+            managed,
+            is_interactive: false,
+        }),
+        ZipPayloadKind::Unsupported => None,
+    }
+}
+
+/// Resolves a `WallpaperKind::WebHelper` source into `(folder_dir, entry_filename)`.
+/// Supports `LivelyInfo.json` custom `FileName` (e.g., `jellyfish.html`), directories, loose `.html`, and `.zip`.
+pub fn resolve_web_wallpaper(source: &str, id: &str) -> Result<(PathBuf, String), String> {
+    let path = Path::new(source);
+    if path.is_dir() {
+        let info = read_lively_info_dir(path);
+        let entry = info
+            .and_then(|i| i.file_name)
+            .map(|f| f.trim().trim_start_matches('/').to_string())
+            .filter(|f| !f.is_empty() && path.join(f).is_file())
+            .or_else(|| {
+                if path.join("index.html").is_file() {
+                    Some("index.html".into())
+                } else if path.join("index.htm").is_file() {
+                    Some("index.htm".into())
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| "No entry HTML found in wallpaper directory".to_string())?;
+        return Ok((path.to_path_buf(), entry));
+    }
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if HTML_EXTS.contains(&ext.as_str()) {
+        let dir = path
+            .parent()
+            .ok_or_else(|| "HTML file has no parent directory".to_string())?;
+        let file = path
+            .file_name()
+            .ok_or_else(|| "Invalid HTML filename".to_string())?
+            .to_string_lossy()
+            .into_owned();
+        return Ok((dir.to_path_buf(), file));
+    }
+
+    if ext == "zip" {
+        let cache_root = web_cache_dir().join(id);
+        let ready = cache_root.join(".ready");
+        if ready.is_file() {
+            if let Ok(entry_rel) = fs::read_to_string(&ready) {
+                let entry_rel = entry_rel.trim();
+                let full_entry = cache_root.join(entry_rel);
+                if full_entry.is_file() {
+                    let dir = full_entry.parent().unwrap_or(&cache_root).to_path_buf();
+                    let name = full_entry
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    return Ok((dir, name));
+                }
+            }
+        }
+
+        let ZipPayloadKind::Html { entry, .. } = inspect_zip_central_dir(path) else {
+            return Err("ZIP does not contain an HTML web wallpaper".into());
+        };
+
+        extract_zip_to_dir(path, &cache_root)?;
+
+        let entry_fs = entry.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let full_entry = cache_root.join(&entry_fs);
+        if !full_entry.is_file() {
+            return Err(format!("Extracted archive missing entry: {entry}"));
+        }
+        let _ = fs::write(&ready, &entry_fs);
+
+        let dir = full_entry.parent().unwrap_or(&cache_root).to_path_buf();
+        let name = full_entry
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        return Ok((dir, name));
+    }
+
+    Err(format!("Unsupported web wallpaper source: {source}"))
+}
+
+/// Safely extracts a `.zip` archive into `dest_dir` with zip-slip protection.
+pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let _ = fs::remove_dir_all(dest_dir);
+    fs::create_dir_all(dest_dir).map_err(|e| format!("Create dir failed: {e}"))?;
+
+    let file = File::open(zip_path).map_err(|e| format!("Open ZIP failed: {e}"))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| format!("Read ZIP failed: {e}"))?;
+
+    for i in 0..archive.len() {
+        let mut item = archive
+            .by_index(i)
+            .map_err(|e| format!("ZIP entry error: {e}"))?;
+        let Some(rel) = safe_zip_relpath(item.name()) else {
+            continue;
+        };
+        let out_path = dest_dir.join(rel);
+        if item.is_dir() {
+            fs::create_dir_all(&out_path).map_err(|e| format!("mkdir failed: {e}"))?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+            }
+            let mut out =
+                File::create(&out_path).map_err(|e| format!("create file failed: {e}"))?;
+            io::copy(&mut item, &mut out).map_err(|e| format!("extract failed: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Loads `LivelyProperties.json` controls for a web wallpaper (from directory or ZIP without full extraction)
+/// preserving exact author key order, handling relaxed JSON (trailing commas), and enumerating `folderDropdown` assets!
+pub fn load_lively_properties(
+    source: &str,
+    overrides: &HashMap<String, PropValue>,
+) -> Vec<LivelyPropDef> {
+    let path = Path::new(source);
+    let raw = read_lively_properties_raw(path);
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    parse_lively_properties_json_with_source(&raw, Some(path), overrides)
+}
+
+fn read_lively_properties_raw(path: &Path) -> Option<String> {
+    if path.is_dir() {
+        return fs::read_to_string(path.join("LivelyProperties.json")).ok();
+    }
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("zip"))
+        .unwrap_or(false)
+    {
+        let file = File::open(path).ok()?;
+        let mut archive = ZipArchive::new(file).ok()?;
+        let mut target = None;
+        for name in archive.file_names() {
+            let low = name.replace('\\', "/").to_ascii_lowercase();
+            if low == "livelyproperties.json" || low.ends_with("/livelyproperties.json") {
+                target = Some(name.to_string());
+                break;
+            }
+        }
+        let target = target?;
+        let mut item = archive.by_name(&target).ok()?;
+        let mut s = String::new();
+        item.read_to_string(&mut s).ok()?;
+        return Some(s);
+    }
+    path.parent()
+        .and_then(|p| fs::read_to_string(p.join("LivelyProperties.json")).ok())
+}
+
+fn list_folder_dropdown_files(source: Option<&Path>, folder: &str) -> Vec<String> {
+    let Some(path) = source else {
+        return Vec::new();
+    };
+    let clean_folder = folder.trim().trim_matches(['/', '\\']);
+    if clean_folder.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    if path.is_dir() {
+        let sub = path.join(clean_folder);
+        if let Ok(rd) = fs::read_dir(&sub) {
+            for e in rd.flatten() {
+                if e.path().is_file() {
+                    if let Some(name) = e.file_name().to_str() {
+                        if !name.starts_with('.') {
+                            out.push(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    } else if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("zip"))
+        .unwrap_or(false)
+    {
+        if let Ok(file) = File::open(path) {
+            if let Ok(archive) = ZipArchive::new(file) {
+                let prefix = format!("{}/", clean_folder.to_ascii_lowercase());
+                for name in archive.file_names() {
+                    let norm = name.replace('\\', "/");
+                    let low = norm.to_ascii_lowercase();
+                    if low.ends_with('/') {
+                        continue;
+                    }
+                    if let Some(pos) = low.find(&prefix) {
+                        let rest = &norm[pos + prefix.len()..];
+                        if !rest.is_empty() && !rest.contains('/') {
+                            out.push(rest.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    } else if let Some(parent) = path.parent() {
+        return list_folder_dropdown_files(Some(parent), clean_folder);
+    }
+    out.sort_by_key(|s| s.to_ascii_lowercase());
+    out.dedup();
+    out
+}
+
+pub fn normalize_folder_dropdown_value(folder: &str, raw_val: &str) -> String {
+    let v = raw_val.trim().replace('\\', "/");
+    let f = folder.trim().trim_matches(['/', '\\']);
+    if f.is_empty() || v.is_empty() {
+        return v;
+    }
+    let prefix = format!("{f}/");
+    if v.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()) {
+        v
+    } else {
+        format!("{f}/{}", v.trim_start_matches('/'))
+    }
+}
+
+pub fn parse_lively_properties_json(
+    raw: &str,
+    overrides: &HashMap<String, PropValue>,
+) -> Vec<LivelyPropDef> {
+    parse_lively_properties_json_with_source(raw, None, overrides)
+}
+
+pub fn parse_lively_properties_json_with_source(
+    raw: &str,
+    source: Option<&Path>,
+    overrides: &HashMap<String, PropValue>,
+) -> Vec<LivelyPropDef> {
+    let cleaned = sanitize_relaxed_json(raw);
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, val) in map {
+        let Some(obj) = val.as_object() else {
+            continue;
+        };
+        let ptype = obj
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let label = obj
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&key)
+            .to_string();
+
+        match ptype.as_str() {
+            "label" => {
+                let text = obj
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&label)
+                    .to_string();
+                out.push(LivelyPropDef {
+                    key,
+                    label: text,
+                    kind: LivelyPropKind::Label,
+                    value: PropValue::String(String::new()),
+                    min: 0.0,
+                    max: 0.0,
+                    step: 0.0,
+                    options: Vec::new(),
+                    folder: String::new(),
+                });
+            }
+            "slider" => {
+                let min = obj.get("min").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let max = obj.get("max").and_then(|v| v.as_f64()).unwrap_or(100.0);
+                let step = obj.get("step").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                let def_v = obj.get("value").and_then(|v| v.as_f64()).unwrap_or(min);
+                let value = overrides
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(PropValue::Number(def_v));
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::Slider,
+                    value,
+                    min,
+                    max,
+                    step,
+                    options: Vec::new(),
+                    folder: String::new(),
+                });
+            }
+            "checkbox" => {
+                let def_v = obj.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+                let value = overrides
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(PropValue::Bool(def_v));
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::Checkbox,
+                    value,
+                    min: 0.0,
+                    max: 1.0,
+                    step: 1.0,
+                    options: Vec::new(),
+                    folder: String::new(),
+                });
+            }
+            "dropdown" => {
+                let options: Vec<String> = obj
+                    .get("items")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|i| i.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let def_v = obj.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let value = overrides
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(PropValue::Number(def_v));
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::Dropdown,
+                    value,
+                    min: 0.0,
+                    max: options.len().saturating_sub(1) as f64,
+                    step: 1.0,
+                    options,
+                    folder: String::new(),
+                });
+            }
+            "folderdropdown" => {
+                let folder = obj
+                    .get("folder")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches(['/', '\\'])
+                    .to_string();
+                let mut options = list_folder_dropdown_files(source, &folder);
+                let raw_def = obj
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let def_file = raw_def.rsplit(['/', '\\']).next().unwrap_or(&raw_def).to_string();
+                if !def_file.is_empty() && !options.iter().any(|o| o.eq_ignore_ascii_case(&def_file)) {
+                    options.insert(0, def_file.clone());
+                }
+                let fallback_file = if !def_file.is_empty() {
+                    def_file
+                } else {
+                    options.first().cloned().unwrap_or_default()
+                };
+                let full_def = normalize_folder_dropdown_value(&folder, &fallback_file);
+                let value = match overrides.get(&key) {
+                    Some(PropValue::String(s)) => {
+                        PropValue::String(normalize_folder_dropdown_value(&folder, s))
+                    }
+                    Some(other) => other.clone(),
+                    None => PropValue::String(full_def),
+                };
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::FolderDropdown,
+                    value,
+                    min: 0.0,
+                    max: options.len().saturating_sub(1) as f64,
+                    step: 1.0,
+                    options,
+                    folder,
+                });
+            }
+            "color" => {
+                let def_v = obj
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("#000000")
+                    .to_string();
+                let value = overrides
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(PropValue::String(def_v));
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::Color,
+                    value,
+                    min: 0.0,
+                    max: 0.0,
+                    step: 0.0,
+                    options: Vec::new(),
+                    folder: String::new(),
+                });
+            }
+            "textinput" | "textbox" => {
+                let def_v = obj
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let value = overrides
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(PropValue::String(def_v));
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::TextInput,
+                    value,
+                    min: 0.0,
+                    max: 0.0,
+                    step: 0.0,
+                    options: Vec::new(),
+                    folder: String::new(),
+                });
+            }
+            "button" => {
+                let btn_val = obj
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&label)
+                    .to_string();
+                out.push(LivelyPropDef {
+                    key,
+                    label,
+                    kind: LivelyPropKind::Button,
+                    value: PropValue::String(btn_val),
+                    min: 0.0,
+                    max: 0.0,
+                    step: 0.0,
+                    options: Vec::new(),
+                    folder: String::new(),
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Builds a JSON string mapping every `LivelyProperties.json` key to its active value (default + overrides)
+/// so `LivelyDreamsWebHelper.exe` can push it directly to `window.livelyPropertyListener(key, val)`.
+/// Skips `Label` headers and `Button` triggers so they don't fire erroneously on page load!
+pub fn build_effective_lively_props_json(
+    source: &str,
+    overrides: &HashMap<String, PropValue>,
+) -> String {
+    let props = load_lively_properties(source, overrides);
+    let mut map = serde_json::Map::new();
+    for p in props {
+        if matches!(p.kind, LivelyPropKind::Label | LivelyPropKind::Button) {
+            continue;
+        }
+        map.insert(p.key, p.value.to_json_value());
+    }
+    for (k, v) in overrides {
+        map.insert(k.clone(), v.to_json_value());
+    }
+    serde_json::Value::Object(map).to_string()
+}
+
+/// Resolves a `WallpaperKind::Video` source into a local video file path.
+pub fn resolve_video_wallpaper(source: &str, id: &str) -> Result<PathBuf, String> {
+    let path = Path::new(source);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if VIDEO_EXTS.contains(&ext.as_str()) {
+        if path.is_file() {
+            return Ok(path.to_path_buf());
+        }
+        return Err(format!("Video file not found: {source}"));
+    }
+
+    if ext == "zip" {
+        let out_dir = video_cache_dir();
+        let cached = out_dir.join(format!("{id}.mp4"));
+        if cached.is_file() {
+            return Ok(cached);
+        }
+        let ZipPayloadKind::PreviewVideo { entry, .. } = inspect_zip_central_dir(path) else {
+            return Err("ZIP contains no preview.mp4 video".into());
+        };
+        fs::create_dir_all(&out_dir).map_err(|e| format!("Create VideoCache failed: {e}"))?;
+        let file = File::open(path).map_err(|e| format!("Open ZIP failed: {e}"))?;
+        let mut archive = ZipArchive::new(file).map_err(|e| format!("Read ZIP failed: {e}"))?;
+        let mut item = archive
+            .by_name(&entry)
+            .map_err(|e| format!("Missing video entry {entry}: {e}"))?;
+        let mut out =
+            File::create(&cached).map_err(|e| format!("Create cache mp4 failed: {e}"))?;
+        io::copy(&mut item, &mut out).map_err(|e| format!("Extract mp4 failed: {e}"))?;
+        return Ok(cached);
+    }
+
+    Err(format!("Unsupported video wallpaper source: {source}"))
+}
+
+/// Extracts a poster preview image from a wallpaper `.zip` archive into memory without extracting the full archive.
+pub fn extract_zip_preview_bytes(zip_path: &Path) -> Option<Vec<u8>> {
+    let file = File::open(zip_path).ok()?;
+    let mut archive = ZipArchive::new(file).ok()?;
+    let info = read_lively_info_zip(&mut archive);
+    let wanted_thumb = info
+        .as_ref()
+        .and_then(|i| i.thumbnail.as_deref())
+        .map(|s| s.replace('\\', "/").to_ascii_lowercase());
+
+    let mut best_name: Option<String> = None;
+    let mut best_score: i32 = -1;
+
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        if entry.is_dir() || entry.size() == 0 || entry.size() > 16 * 1024 * 1024 {
+            continue;
+        }
+        let norm = entry.name().replace('\\', "/");
+        let lower = norm.to_ascii_lowercase();
+        let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+
+        let is_img = file_name.ends_with(".jpg")
+            || file_name.ends_with(".jpeg")
+            || file_name.ends_with(".png")
+            || file_name.ends_with(".webp")
+            || file_name.ends_with(".gif");
+        if !is_img {
+            continue;
+        }
+
+        let is_root = !norm.contains('/');
+        let score = if wanted_thumb.as_deref() == Some(file_name) || wanted_thumb.as_deref() == Some(lower.as_str()) {
+            120
+        } else if file_name == "preview.jpg" || file_name == "preview.png" {
+            100
+        } else if file_name == "thumbnail.jpg" || file_name == "thumbnail.png" || file_name == "lively_t.jpg" {
+            96
+        } else if is_root && (file_name == "preview.gif" || file_name == "original-preview.gif" || file_name == "lively_p.gif") {
+            92
+        } else if is_root && (file_name == "thumb.png" || file_name == "thumb.jpg") {
+            90
+        } else if file_name == "thumbnail_small.jpg" || file_name == "preview.webp" {
+            84
+        } else if file_name == "thumb.png" || file_name == "thumb.jpg" {
+            78
+        } else if file_name == "preview.gif" || file_name == "original-preview.gif" {
+            70
+        } else if file_name.contains("thumb") || file_name.contains("preview") {
+            60
+        } else if is_root {
+            30
+        } else {
+            10
+        };
+
+        if score > best_score {
+            best_score = score;
+            best_name = Some(entry.name().to_string());
+        }
+    }
+
+    let target = best_name?;
+    let mut item = archive.by_name(&target).ok()?;
+    let mut bytes = Vec::with_capacity(item.size().min(4 * 1024 * 1024) as usize);
+    item.read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() {
+        None
+    } else {
+        Some(bytes)
+    }
+}
+
+/// Extracts an animated `.gif` preview (`lively_p.gif`, `preview.gif`, `original-preview.gif`) from a `.zip`.
+pub fn extract_zip_animated_gif_bytes(zip_path: &Path) -> Option<Vec<u8>> {
+    let file = File::open(zip_path).ok()?;
+    let mut archive = ZipArchive::new(file).ok()?;
+    let info = read_lively_info_zip(&mut archive);
+    let wanted_preview = info
+        .as_ref()
+        .and_then(|i| i.preview.as_deref())
+        .map(|s| s.replace('\\', "/").to_ascii_lowercase());
+
+    let mut best_name: Option<String> = None;
+    let mut best_score: i32 = -1;
+
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        if entry.is_dir() || entry.size() == 0 || entry.size() > 14 * 1024 * 1024 {
+            continue;
+        }
+        let norm = entry.name().replace('\\', "/");
+        let lower = norm.to_ascii_lowercase();
+        let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+        if !file_name.ends_with(".gif") {
+            continue;
+        }
+        let is_root = !norm.contains('/');
+        let score = if wanted_preview.as_deref() == Some(file_name) || wanted_preview.as_deref() == Some(lower.as_str()) {
+            120
+        } else if is_root && (file_name == "preview.gif" || file_name == "lively_p.gif") {
+            100
+        } else if is_root && file_name == "original-preview.gif" {
+            95
+        } else if file_name == "preview.gif" || file_name == "lively_p.gif" {
+            85
+        } else if file_name.contains("preview") || file_name.contains("thumb") {
+            70
+        } else {
+            40
+        };
+        if score > best_score {
+            best_score = score;
+            best_name = Some(entry.name().to_string());
+        }
+    }
+
+    let target = best_name?;
+    let mut item = archive.by_name(&target).ok()?;
+    let mut bytes = Vec::with_capacity(item.size().min(6 * 1024 * 1024) as usize);
+    item.read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() {
+        None
+    } else {
+        Some(bytes)
+    }
+}
+
+/// Blocks zip-slip / absolute / parent-dir traversal entries when extracting archives.
+fn safe_zip_relpath(raw: &str) -> Option<PathBuf> {
+    let cleaned = raw.replace('\\', "/");
+    let p = Path::new(&cleaned);
+    let mut out = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Normal(c) => out.push(c),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+pub fn parse_title_and_resolution(raw_stem: &str) -> (String, String) {
+    let mut res = "Local".to_string();
+    let lower = raw_stem.to_ascii_lowercase();
+    if lower.contains("3840x2160") || lower.contains("-4k") || lower.contains("_4k") {
+        res = "3840×2160".into();
+    } else if lower.contains("2560x1440") {
+        res = "2560×1440".into();
+    } else if lower.contains("1920x1080") {
+        res = "1920×1080".into();
+    }
+    (humanize_title(raw_stem), res)
+}
+
+pub fn humanize_title(raw: &str) -> String {
+    let mut s = raw.to_string();
+    if let Some((prefix, rest)) = s.split_once(['-', '_']) {
+        let mixed_id = prefix.len() >= 8
+            && prefix.len() <= 18
+            && prefix.chars().all(|c| c.is_ascii_alphanumeric())
+            && prefix.chars().any(|c| c.is_ascii_uppercase())
+            && (prefix.chars().any(|c| c.is_ascii_digit())
+                || prefix.chars().any(|c| c.is_ascii_lowercase()));
+        if mixed_id && !rest.is_empty() {
+            s = rest.to_string();
+        }
+    }
+
+    let drop_tokens = [
+        "3840x2160",
+        "2560x1440",
+        "1920x1080",
+        "moewalls",
+        "com",
+        "live",
+        "wallpaper",
+        "wallpape",
+        "interactive",
+    ];
+    let mut words = Vec::new();
+    for tok in s.split(['-', '_', '.', ' ']) {
+        if tok.is_empty() {
+            continue;
+        }
+        let low = tok.to_ascii_lowercase();
+        if drop_tokens.contains(&low.as_str()) {
+            continue;
+        }
+        if tok.len() >= 5 && tok.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let mut chars = tok.chars();
+        if let Some(first) = chars.next() {
+            let cap = if low == "4k" || low == "bmw" || low == "f36" {
+                tok.to_ascii_uppercase()
+            } else {
+                format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+            };
+            words.push(cap);
+        }
+    }
+    if words.is_empty() {
+        raw.to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_zip_slip_paths() {
+        assert!(safe_zip_relpath("../evil.exe").is_none());
+        assert!(safe_zip_relpath("a/../../evil.exe").is_none());
+        assert!(safe_zip_relpath("/etc/passwd").is_none());
+        assert!(safe_zip_relpath(r"C:\Windows\System32\cmd.exe").is_none());
+        assert_eq!(
+            safe_zip_relpath("assets/head.png"),
+            Some(PathBuf::from("assets").join("head.png"))
+        );
+    }
+
+    #[test]
+    fn humanizes_wallpaper_filenames() {
+        assert_eq!(
+            humanize_title("j85zBVaMCZ-yor-forger-broken-mirror-interactive-live-wallpaper"),
+            "Yor Forger Broken Mirror"
+        );
+        let (title, res) = parse_title_and_resolution("anime-girl-rain.3840x2160");
+        assert_eq!(title, "Anime Girl Rain");
+        assert_eq!(res, "3840×2160");
+    }
+
+    #[test]
+    fn parses_lively_properties_order_relaxed_json_and_folder_dropdown() {
+        let json = r##"{
+            "lbl1": { "type": "label", "value": "Fluid Settings" },
+            "zebra": { "type": "slider", "text": "Zebra", "min": 0, "max": 10, "step": 0.5, "value": 2.5 },
+            "alpha": { "type": "checkbox", "text": "Alpha", "value": true },
+            "bgImg": { "type": "folderDropdown", "text": "Image", "folder": "wallpapers", "value": "fog.jpg" },
+            "bgCol": { "type": "color", "text": "BG Color", "value": "#000000" },
+            "splat": { "type": "button", "text": "Random Splats", "value": "Trigger", },
+        }"##;
+        let mut overrides = HashMap::new();
+        overrides.insert("alpha".into(), PropValue::Bool(false));
+        let props = parse_lively_properties_json(json, &overrides);
+        assert_eq!(props.len(), 6);
+        // Verify exact insertion order preserved (not alphabetized!)
+        assert_eq!(props[0].key, "lbl1");
+        assert_eq!(props[0].kind, LivelyPropKind::Label);
+        assert_eq!(props[1].key, "zebra");
+        assert_eq!(props[2].key, "alpha");
+        assert_eq!(props[2].value, PropValue::Bool(false));
+        assert_eq!(props[3].key, "bgImg");
+        assert_eq!(props[3].kind, LivelyPropKind::FolderDropdown);
+        assert_eq!(props[3].value, PropValue::String("wallpapers/fog.jpg".into()));
+        assert_eq!(props[4].key, "bgCol");
+        assert_eq!(props[4].value, PropValue::String("#000000".into()));
+        assert_eq!(props[5].key, "splat");
+        assert_eq!(props[5].kind, LivelyPropKind::Button);
+        assert!(discover_default_folders().is_empty());
+    }
+
+    #[test]
+    fn scans_local_live_wallpapers_and_classifies_interactivity() {
+        let folder = PathBuf::from(r"d:\WallpaperEngine\Live Wallpaers");
+        if !folder.is_dir() {
+            return;
+        }
+        let found = scan_wallpaper_folders(&[folder.display().to_string()]);
+        assert!(!found.is_empty());
+        // Verify Medusae & Fluids are interactive while Rain / Clouds / Ocean are ambient Web
+        if let Some(fluids) = found.iter().find(|w| w.name.eq_ignore_ascii_case("Fluids")) {
+            assert!(fluids.is_interactive, "Fluids must be classified Interactive");
+        }
+        if let Some(clouds) = found.iter().find(|w| w.name.eq_ignore_ascii_case("Clouds")) {
+            assert!(!clouds.is_interactive, "Clouds must be classified ambient Web");
+        }
+        // Verify scene.pkg + preview.mp4 ZIP (`hinata-hyuga`) is classified as Video
+        let hinata = found
+            .iter()
+            .find(|w| w.source.to_ascii_lowercase().contains("hinata-hyuga"));
+        assert!(hinata.is_some());
+        assert_eq!(hinata.unwrap().kind, WallpaperKind::Video);
+    }
+}

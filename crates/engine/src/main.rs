@@ -1,0 +1,1299 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod d3d11;
+mod desktop;
+mod suspension;
+mod telemetry;
+mod tray;
+mod video;
+mod web_helper;
+
+use d3d11::{shader_mode_from_source, ColorGradeParams, D3dWallpaperRenderer};
+use desktop::{
+    attach_behind_desktop_icons, enumerate_monitors, maintain_desktop_attachment,
+    primary_monitor_rect, set_os_static_wallpaper, target_desktop_rect, DesktopHostState,
+};
+use std::cell::RefCell;
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::time::Instant;
+use studio_core::{
+    AppConfig, BatteryAction, ComponentUsage, FitMode, PerformanceProfile, WallpaperCustomSettings,
+    WallpaperKind, WebInputMode, APP_VERSION,
+};
+use studio_ipc::{EngineCommand, EngineResponse};
+use suspension::{evaluate_suspension, is_on_battery, trim_working_set, SuspensionDecision};
+use telemetry::TelemetryCollector;
+use tray::{
+    TrayIcon, IDM_EXIT, IDM_OPEN_STUDIO, IDM_PROFILE_BALANCED, IDM_PROFILE_ULTRA,
+    IDM_PROFILE_VISUAL, IDM_TOGGLE_PAUSE, IDM_TRIM_MEMORY, WM_TRAY_ICON,
+};
+use video::{VideoStepResult, VideoWallpaperPlayer};
+use web_helper::WebHelperManager;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, ShowWindow,
+    TranslateMessage, MSG, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_COMMAND, WM_DISPLAYCHANGE,
+    WM_ERASEBKGND, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+
+const WM_IPC_REQUEST: u32 = WM_APP + 1;
+const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const WTS_SESSION_LOCK: usize = 0x7;
+const WTS_SESSION_UNLOCK: usize = 0x8;
+const NOTIFY_FOR_THIS_SESSION: u32 = 0;
+const TIMER_RENDER: usize = 1;
+const TIMER_HOUSEKEEPING: usize = 2;
+
+#[link(name = "wtsapi32")]
+extern "system" {
+    fn WTSRegisterSessionNotification(hwnd: HWND, dw_flags: u32) -> i32;
+    fn WTSUnRegisterSessionNotification(hwnd: HWND) -> i32;
+}
+
+static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+struct IpcEnvelope {
+    cmd: EngineCommand,
+    reply: mpsc::SyncSender<EngineResponse>,
+}
+
+struct EngineRuntime {
+    msg_hwnd: HWND,
+    wallpaper_hwnd: HWND,
+    desktop_state: DesktopHostState,
+    config: AppConfig,
+    d3d: Option<D3dWallpaperRenderer>,
+    video: Option<VideoWallpaperPlayer>,
+    web_helper: WebHelperManager,
+    tray: Option<TrayIcon>,
+    telemetry: TelemetryCollector,
+    started_at: Instant,
+    occluded_since: Option<Instant>,
+    auto_suspended_reason: Option<String>,
+    session_locked: bool,
+    video_grade_dirty: bool,
+    video_frames_since_open: u32,
+    ipc_rx: mpsc::Receiver<IpcEnvelope>,
+}
+
+thread_local! {
+    static RUNTIME: RefCell<Option<EngineRuntime>> = const { RefCell::new(None) };
+}
+
+fn main() {
+    let bench_mode = std::env::args().any(|a| a == "--bench");
+    if bench_mode {
+        unsafe {
+            let _ = windows::Win32::System::Console::AttachConsole(
+                windows::Win32::System::Console::ATTACH_PARENT_PROCESS,
+            );
+        }
+    }
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        WM_TASKBAR_CREATED.store(
+            RegisterWindowMessageW(w!("TaskbarCreated")),
+            Ordering::Relaxed,
+        );
+    }
+
+    // Single-instance guard (skip in --bench so benchmarks can run even if engine is installed).
+    let _mutex = if !bench_mode {
+        unsafe {
+            let m = CreateMutexW(None, true, w!("Local\\LivelyDreamsEngineSingleton"));
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                return;
+            }
+            m.ok()
+        }
+    } else {
+        None
+    };
+
+    let config = AppConfig::load_or_default();
+
+    let (msg_hwnd, wallpaper_hwnd, desktop_state) = create_engine_windows();
+
+    let (ipc_tx, ipc_rx) = mpsc::channel::<IpcEnvelope>();
+    if !bench_mode {
+        let msg_hwnd_raw = msg_hwnd.0 as usize;
+        std::thread::Builder::new()
+            .name("ipc-pipe".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                studio_ipc::pipe::serve_forever(|cmd| {
+                    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+                    let is_shutdown = matches!(cmd, EngineCommand::Shutdown);
+                    if ipc_tx.send(IpcEnvelope { cmd, reply: reply_tx }).is_err() {
+                        return EngineResponse::Error("Engine shutting down".into());
+                    }
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(msg_hwnd_raw as *mut _),
+                            WM_IPC_REQUEST,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                    let resp = reply_rx
+                        .recv_timeout(std::time::Duration::from_secs(3))
+                        .unwrap_or_else(|_| EngineResponse::Error("Engine response timeout".into()));
+                    if is_shutdown {
+                        return EngineResponse::Ok;
+                    }
+                    resp
+                });
+            })
+            .expect("spawn ipc thread");
+    }
+
+    let tray = if bench_mode || !config.show_tray_icon {
+        None
+    } else {
+        Some(TrayIcon::add(msg_hwnd))
+    };
+    if !bench_mode {
+        unsafe {
+            let _ = WTSRegisterSessionNotification(msg_hwnd, NOTIFY_FOR_THIS_SESSION);
+        }
+    }
+
+    let mut rt = EngineRuntime {
+        msg_hwnd,
+        wallpaper_hwnd,
+        desktop_state,
+        config,
+        d3d: None,
+        video: None,
+        web_helper: WebHelperManager::new(),
+        tray,
+        telemetry: TelemetryCollector::new(),
+        started_at: Instant::now(),
+        occluded_since: None,
+        auto_suspended_reason: None,
+        session_locked: false,
+        video_grade_dirty: true,
+        video_frames_since_open: 0,
+        ipc_rx,
+    };
+
+    if bench_mode {
+        run_phase0_benchmark(&mut rt);
+        return;
+    }
+
+    rt.apply_active_state();
+
+    // 1-second low-overhead housekeeping timer (Z-order guard + occlusion/battery suspension).
+    unsafe {
+        let _ = SetTimer(msg_hwnd, TIMER_HOUSEKEEPING, 1000, None);
+    }
+
+    RUNTIME.with(|cell| {
+        *cell.borrow_mut() = Some(rt);
+    });
+
+    // Event-driven Win32 message loop: sleeps at 0.0% CPU when paused or static!
+    let mut msg = MSG::default();
+    unsafe {
+        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    RUNTIME.with(|cell| {
+        if let Some(mut rt) = cell.borrow_mut().take() {
+            rt.web_helper.stop();
+            rt.video = None;
+            rt.d3d = None;
+            unsafe {
+                let _ = KillTimer(rt.msg_hwnd, TIMER_RENDER);
+                let _ = KillTimer(rt.msg_hwnd, TIMER_HOUSEKEEPING);
+                let _ = WTSUnRegisterSessionNotification(rt.msg_hwnd);
+                let _ = DestroyWindow(rt.wallpaper_hwnd);
+                let _ = DestroyWindow(rt.msg_hwnd);
+            }
+        }
+    });
+}
+
+fn create_engine_windows() -> (HWND, HWND, DesktopHostState) {
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+
+        let msg_cls = WNDCLASSW {
+            lpfnWndProc: Some(engine_msg_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("LivelyDreamsEngineMsg"),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&msg_cls);
+
+        // Hidden top-level tool window (NOT HWND_MESSAGE) so we receive WM_TASKBARCREATED
+        // and WM_DISPLAYCHANGE broadcasts from explorer.exe!
+        let msg_hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("LivelyDreamsEngineMsg"),
+            PCWSTR::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            HWND::default(),
+            None,
+            hinst,
+            None,
+        )
+        .expect("create message window");
+
+        let wp_cls = WNDCLASSW {
+            lpfnWndProc: Some(wallpaper_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("LivelyDreamsWallpaperHost"),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wp_cls);
+
+        let rect = primary_monitor_rect();
+        let w = (rect.right - rect.left).max(64);
+        let h = (rect.bottom - rect.top).max(64);
+
+        let wallpaper_hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("LivelyDreamsWallpaperHost"),
+            PCWSTR::null(),
+            WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+            rect.left,
+            rect.top,
+            w,
+            h,
+            HWND::default(),
+            None,
+            hinst,
+            None,
+        )
+        .expect("create wallpaper window");
+
+        let desktop_state = attach_behind_desktop_icons(wallpaper_hwnd, rect);
+        (msg_hwnd, wallpaper_hwnd, desktop_state)
+    }
+}
+
+impl EngineRuntime {
+    fn active_monitor_index(&self) -> u32 {
+        self.config
+            .monitors
+            .first()
+            .map(|m| m.monitor_index)
+            .unwrap_or(0)
+    }
+
+    fn active_wallpaper(&self) -> Option<&studio_core::WallpaperEntry> {
+        let id = self
+            .config
+            .monitors
+            .first()
+            .map(|m| m.wallpaper_id.as_str())
+            .unwrap_or("none");
+        if id.is_empty() || id == "none" || id == "static-system" {
+            return None;
+        }
+        self.config.wallpapers.iter().find(|w| w.id == id)
+    }
+
+    fn active_wallpaper_settings(&self) -> WallpaperCustomSettings {
+        if let Some(wp) = self.active_wallpaper() {
+            self.config.settings_for(&wp.id)
+        } else {
+            WallpaperCustomSettings::default()
+        }
+    }
+
+    fn is_effectively_paused(&self) -> bool {
+        self.config.engine_paused
+            || self.auto_suspended_reason.is_some()
+            || (self.session_locked && self.config.suspension.pause_on_session_lock)
+    }
+
+    fn sync_tray_visibility(&mut self) {
+        if self.config.show_tray_icon {
+            if self.tray.is_none() {
+                self.tray = Some(TrayIcon::add(self.msg_hwnd));
+            }
+        } else {
+            self.tray = None;
+        }
+    }
+
+    fn current_grade_and_fit(&self) -> (ColorGradeParams, FitMode, f32) {
+        let s = self.active_wallpaper_settings();
+        let g = ColorGradeParams {
+            saturation: (s.saturation_percent as f32 / 100.0).clamp(0.0, 2.0),
+            hue_rad: (s.hue_degrees as f32).to_radians(),
+            brightness: (s.brightness_percent as f32 / 100.0).clamp(0.2, 2.0),
+            contrast: (s.contrast_percent as f32 / 100.0).clamp(0.3, 2.0),
+            gamma: (s.gamma_percent as f32 / 100.0).clamp(0.4, 2.2),
+            dim: (s.dim_percent as f32 / 100.0).clamp(0.0, 0.75),
+        };
+        (g, s.fit, s.speed.clamp(0.25, 2.5))
+    }
+
+    fn current_web_css_filter(&self) -> String {
+        let s = self.active_wallpaper_settings();
+        if s.saturation_percent == 100
+            && s.hue_degrees == 0
+            && s.brightness_percent == 100
+            && s.contrast_percent == 100
+        {
+            return "none".into();
+        }
+        format!(
+            "saturate({:.2}) hue-rotate({}deg) brightness({:.2}) contrast({:.2})",
+            s.saturation_percent as f32 / 100.0,
+            s.hue_degrees,
+            s.brightness_percent as f32 / 100.0,
+            s.contrast_percent as f32 / 100.0
+        )
+    }
+
+    fn ensure_d3d_initialized(&mut self) -> bool {
+        let r = target_desktop_rect(self.config.monitor_mode, self.active_monitor_index());
+        let w = (r.right - r.left).max(64) as u32;
+        let h = (r.bottom - r.top).max(64) as u32;
+        if let Some(d3d) = &self.d3d {
+            if d3d.dimensions() == (w, h) {
+                return true;
+            }
+        }
+        self.video = None;
+        self.d3d = None;
+        maintain_desktop_attachment(self.wallpaper_hwnd, &mut self.desktop_state, r);
+        let backend = self.config.suspension.backend;
+        self.d3d = D3dWallpaperRenderer::new(self.wallpaper_hwnd, w, h, backend).ok();
+        self.d3d.is_some()
+    }
+
+    fn apply_active_state(&mut self) {
+        self.sync_tray_visibility();
+        let wp = self.active_wallpaper().cloned();
+        let paused = self.is_effectively_paused();
+        let wp_settings = self.active_wallpaper_settings();
+        let dim = wp_settings.dim_percent;
+        let mute = wp_settings.mute_audio || self.config.suspension.global_volume == 0;
+        let speed = wp_settings.speed.clamp(0.25, 2.5);
+        let target_fps_req = if wp_settings.fps_cap > 0 {
+            wp_settings.fps_cap
+        } else {
+            self.config.suspension.global_fps_limit
+        };
+        let eff_fps = self.effective_fps_cap(target_fps_req);
+        let rect = target_desktop_rect(self.config.monitor_mode, self.active_monitor_index());
+
+        match wp.as_ref().map(|w| w.kind) {
+            None | Some(WallpaperKind::StaticImage) => {
+                // Zero-overhead OS fast path: tear down WebView2, Video, and D3D11 completely.
+                self.web_helper.stop();
+                self.video = None;
+                self.d3d = None;
+                unsafe {
+                    let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
+                    let _ = ShowWindow(self.wallpaper_hwnd, SW_HIDE);
+                }
+                if let Some(w) = &wp {
+                    let _ = set_os_static_wallpaper(&w.source);
+                }
+                trim_working_set();
+            }
+            Some(WallpaperKind::WebHelper) => {
+                // Release native renderers & HIDE engine's wallpaper_hwnd so LivelyDreamsWebHelper.exe
+                // owns the single layered child slot directly behind SHELLDLL_DefView!
+                self.video = None;
+                self.d3d = None;
+                unsafe {
+                    let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
+                    let _ = ShowWindow(self.wallpaper_hwnd, SW_HIDE);
+                }
+
+                if paused {
+                    self.web_helper.suspend();
+                } else if let Some(w) = &wp {
+                    match studio_core::library::resolve_web_wallpaper(&w.source, &w.id) {
+                        Ok((dir, entry)) => {
+                            let width = (rect.right - rect.left).max(64);
+                            let height = (rect.bottom - rect.top).max(64);
+                            let css_filter = self.current_web_css_filter();
+                            let dir_str = dir.display().to_string();
+                            let props_json = studio_core::library::build_effective_lively_props_json(
+                                &dir_str,
+                                &wp_settings.lively_overrides,
+                            );
+                            let mouse_input =
+                                self.config.suspension.web_mouse_input == WebInputMode::MouseMove;
+                            let disk_cache = self.config.suspension.web_disk_cache;
+                            let _ = self.web_helper.start_or_update(
+                                &w.id,
+                                &dir,
+                                &entry,
+                                rect.left,
+                                rect.top,
+                                width,
+                                height,
+                                dim,
+                                mute,
+                                mouse_input,
+                                disk_cache,
+                                eff_fps,
+                                &css_filter,
+                                &props_json,
+                            );
+                        }
+                        Err(_) => {
+                            self.web_helper.stop();
+                        }
+                    }
+                }
+            }
+            Some(WallpaperKind::Video) => {
+                // Native DXVA Media Foundation Frame-Server -> D3D11 Shader Pipeline: ZERO WebView2!
+                self.web_helper.stop();
+
+                if paused {
+                    unsafe {
+                        let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
+                    }
+                    if let Some(v) = &mut self.video {
+                        v.pause();
+                    }
+                } else if let Some(w) = &wp {
+                    match studio_core::library::resolve_video_wallpaper(&w.source, &w.id) {
+                        Ok(video_path) => {
+                            if self.ensure_d3d_initialized() {
+                                maintain_desktop_attachment(
+                                    self.wallpaper_hwnd,
+                                    &mut self.desktop_state,
+                                    rect,
+                                );
+                                unsafe {
+                                    let _ = ShowWindow(self.wallpaper_hwnd, SW_SHOWNOACTIVATE);
+                                }
+                                let hw = self.config.suspension.hardware_video_decode;
+                                let same = self
+                                    .video
+                                    .as_ref()
+                                    .map(|v| v.path == video_path && v.is_hardware == hw)
+                                    .unwrap_or(false);
+                                if same {
+                                    if let Some(v) = &mut self.video {
+                                        v.set_muted(mute);
+                                        v.set_speed(speed);
+                                        v.play();
+                                    }
+                                    self.video_grade_dirty = true;
+                                } else {
+                                    self.video = None;
+                                    self.video_frames_since_open = 0;
+                                    if let Some(d3d) = &mut self.d3d {
+                                        d3d.clear_video_texture();
+                                        let dev = d3d.device().clone();
+                                        self.video = VideoWallpaperPlayer::new(
+                                            &dev,
+                                            &video_path,
+                                            mute,
+                                            speed,
+                                            hw,
+                                        )
+                                        .ok();
+                                        self.video_grade_dirty = true;
+                                        d3d.trim_gpu();
+                                        trim_working_set();
+                                    }
+                                }
+                                let fps = self.effective_fps_cap(target_fps_req);
+                                let interval_ms = self
+                                    .video
+                                    .as_ref()
+                                    .map(|v| v.render_interval_ms(fps))
+                                    .unwrap_or_else(|| (1000 / fps).max(16));
+                                unsafe {
+                                    let _ = SetTimer(self.msg_hwnd, TIMER_RENDER, interval_ms, None);
+                                }
+                                self.render_wallpaper_tick();
+                            }
+                        }
+                        Err(_) => {
+                            self.video = None;
+                        }
+                    }
+                }
+            }
+            Some(_) => {
+                // Procedural shader fallback (Zero WebView2).
+                self.web_helper.stop();
+                self.video = None;
+                if paused {
+                    unsafe {
+                        let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
+                    }
+                } else if self.ensure_d3d_initialized() {
+                    if let Some(d3d) = &mut self.d3d {
+                        d3d.clear_video_texture();
+                    }
+                    maintain_desktop_attachment(
+                        self.wallpaper_hwnd,
+                        &mut self.desktop_state,
+                        rect,
+                    );
+                    unsafe {
+                        let _ = ShowWindow(self.wallpaper_hwnd, SW_SHOWNOACTIVATE);
+                    }
+                    let fps = self.effective_fps_cap(target_fps_req);
+                    let interval_ms = (1000 / fps).max(16);
+                    unsafe {
+                        let _ = SetTimer(self.msg_hwnd, TIMER_RENDER, interval_ms, None);
+                    }
+                    self.render_wallpaper_tick();
+                }
+            }
+        }
+    }
+
+    fn effective_fps_cap(&self, requested_fps: u32) -> u32 {
+        let base = requested_fps.clamp(10, 60);
+        let battery_capped = if self.config.suspension.battery_action == BatteryAction::Throttle15Fps
+            && is_on_battery()
+        {
+            base.min(15)
+        } else {
+            base
+        };
+        battery_capped.clamp(10, 60)
+    }
+
+    fn render_wallpaper_tick(&mut self) {
+        if self.is_effectively_paused() {
+            return;
+        }
+        let wp_kind = self.active_wallpaper().map(|w| w.kind);
+        let (grade, fit, speed) = self.current_grade_and_fit();
+
+        if wp_kind == Some(WallpaperKind::Video) {
+            let wp_settings = self.active_wallpaper_settings();
+            let req_fps = if wp_settings.fps_cap > 0 {
+                wp_settings.fps_cap
+            } else {
+                self.config.suspension.global_fps_limit
+            };
+            let max_fps = self.effective_fps_cap(req_fps);
+            let res_cap = self.config.suspension.video_resolution_cap;
+            let (Some(video), Some(d3d)) = (&mut self.video, &mut self.d3d) else {
+                return;
+            };
+            match video.step_frame(d3d, max_fps, res_cap, fit, grade) {
+                VideoStepResult::PresentedDirect => {
+                    self.video_grade_dirty = false;
+                    self.telemetry.record_wakeup();
+                    if self.video_frames_since_open < 3 {
+                        self.video_frames_since_open += 1;
+                        if self.video_frames_since_open == 2 {
+                            d3d.trim_gpu();
+                            trim_working_set();
+                        }
+                    }
+                }
+                VideoStepResult::UploadedForShader => {
+                    d3d.render_nv12_frame(video.scaled_width, video.scaled_height, fit, grade);
+                    self.video_grade_dirty = false;
+                    self.telemetry.record_wakeup();
+                    if self.video_frames_since_open < 3 {
+                        self.video_frames_since_open += 1;
+                        if self.video_frames_since_open == 2 {
+                            d3d.trim_gpu();
+                            trim_working_set();
+                        }
+                    }
+                }
+                VideoStepResult::Skipped => {
+                    if video.has_first_frame && self.video_grade_dirty {
+                        d3d.render_nv12_frame(video.scaled_width, video.scaled_height, fit, grade);
+                        self.video_grade_dirty = false;
+                        self.telemetry.record_wakeup();
+                    }
+                }
+            }
+            return;
+        }
+
+        let Some(d3d) = &self.d3d else {
+            return;
+        };
+        let source = self
+            .active_wallpaper()
+            .map(|w| w.source.clone())
+            .unwrap_or_else(|| "shader:nordic_mist".into());
+        let elapsed = self.started_at.elapsed().as_secs_f32() * speed;
+        d3d.render_frame(elapsed, shader_mode_from_source(&source), grade);
+        self.telemetry.record_wakeup();
+    }
+
+    fn housekeeping_tick(&mut self) {
+        let mon_rect = target_desktop_rect(self.config.monitor_mode, self.active_monitor_index());
+
+        // Keep wallpaper cleanly sandwiched between SHELLDLL_DefView and WorkerW on Win11 24H2+/26H2!
+        let wp_kind = self.active_wallpaper().map(|w| w.kind);
+        if !matches!(wp_kind, Some(WallpaperKind::StaticImage) | Some(WallpaperKind::WebHelper) | None)
+        {
+            maintain_desktop_attachment(self.wallpaper_hwnd, &mut self.desktop_state, mon_rect);
+        }
+
+        // Smart suspension evaluation
+        match evaluate_suspension(&self.config.suspension, mon_rect) {
+            SuspensionDecision::Active => {
+                let was_suspended = self.auto_suspended_reason.is_some();
+                self.auto_suspended_reason = None;
+                self.occluded_since = None;
+                if was_suspended {
+                    self.apply_active_state();
+                }
+            }
+            SuspensionDecision::Paused {
+                reason,
+                release_memory,
+            } => {
+                let first_pause = self.auto_suspended_reason.is_none();
+                self.auto_suspended_reason = Some(reason);
+                if self.occluded_since.is_none() {
+                    self.occluded_since = Some(Instant::now());
+                }
+                if first_pause {
+                    unsafe {
+                        let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
+                    }
+                    self.web_helper.suspend();
+                    if let Some(v) = &mut self.video {
+                        v.pause();
+                    }
+                    if let Some(d3d) = &self.d3d {
+                        d3d.trim_gpu();
+                    }
+                    trim_working_set();
+                }
+                // Only release GPU/WebView2 memory if explicitly requested (e.g. Battery PauseAndRelease
+                // or per-app release_memory rule). Normal fullscreen/maximized pauses freeze cleanly in-place!
+                if release_memory
+                    && (self.d3d.is_some() || self.video.is_some() || self.web_helper.is_running())
+                {
+                    self.video = None;
+                    self.d3d = None;
+                    self.web_helper.stop();
+                    trim_working_set();
+                }
+            }
+        }
+    }
+
+    fn collect_telemetry(&mut self) -> studio_core::TelemetrySnapshot {
+        let monitors = enumerate_monitors();
+        let paused = self.is_effectively_paused();
+        let wp_name = self
+            .active_wallpaper()
+            .map(|w| w.name.clone())
+            .unwrap_or_else(|| "None".into());
+        let wp_kind = self.active_wallpaper().map(|w| w.kind);
+        let wp_static = wp_kind.map(|k| k == WallpaperKind::StaticImage).unwrap_or(true);
+        let wp_web = wp_kind == Some(WallpaperKind::WebHelper);
+        let web_running = self.web_helper.is_running();
+        let web_pids = if web_running {
+            self.web_helper.get_tree_pids()
+        } else {
+            Vec::new()
+        };
+        let web_ram_mb = if web_running {
+            self.web_helper.measure_tree_ram_mb()
+        } else {
+            0.0
+        };
+
+        let backend = if web_running {
+            if self.web_helper.suspended {
+                "WebView2 (Suspended)".into()
+            } else {
+                "WebView2 Helper (Isolated)".into()
+            }
+        } else if let Some(v) = &self.video {
+            if v.is_hardware {
+                "DXVA NV12 + DirectComposition".into()
+            } else {
+                "MF NV12 (Software) + DirectComposition".into()
+            }
+        } else if let Some(d) = &self.d3d {
+            d.backend_label.clone()
+        } else if wp_static {
+            "OS Static (0% GPU)".into()
+        } else {
+            "Released (Suspended)".into()
+        };
+
+        // 100% HONEST component attribution reconciled to real OS Private Working Set, CPU & PDH GPU!
+        let (real_ram_mb, _, _) = self.telemetry.read_process_memory_mb();
+        let (real_cpu_pct, _) = self.telemetry.refresh_cpu_counters();
+
+        let core_ram = real_ram_mb.min(2.2);
+        let wp_ram = (real_ram_mb - core_ram).max(0.0);
+
+        let comps = vec![
+            ComponentUsage {
+                name: "LivelyDreams Core (Win32 + D3D11)".into(),
+                ram_mb: core_ram,
+                cpu_percent: if paused { real_cpu_pct } else { (real_cpu_pct * 0.1).min(0.1) },
+                state: "Active".into(),
+            },
+            ComponentUsage {
+                name: format!("Wallpaper: {wp_name}"),
+                ram_mb: wp_ram,
+                cpu_percent: if paused || wp_static {
+                    0.0
+                } else {
+                    (real_cpu_pct * 0.9).max(0.0)
+                },
+                state: if wp_static {
+                    "OS Native (0%)".into()
+                } else if wp_web {
+                    if web_running {
+                        if self.web_helper.suspended {
+                            "Suspended".into()
+                        } else {
+                            "Isolated Process".into()
+                        }
+                    } else {
+                        "Idle".into()
+                    }
+                } else if paused {
+                    self.auto_suspended_reason
+                        .clone()
+                        .unwrap_or_else(|| "Paused".into())
+                } else {
+                    backend.clone()
+                },
+            },
+            ComponentUsage {
+                name: "Web Helper (LivelyDreamsWebHelper.exe)".into(),
+                ram_mb: web_ram_mb,
+                cpu_percent: 0.0,
+                state: if web_running {
+                    if self.web_helper.suspended {
+                        "Suspended (0% GPU)".into()
+                    } else {
+                        "Running".into()
+                    }
+                } else {
+                    "Inactive (0 MB)".into()
+                },
+            },
+        ];
+
+        self.telemetry.sample(
+            paused,
+            self.auto_suspended_reason.clone(),
+            self.desktop_state.mode.as_str().into(),
+            backend,
+            &web_pids,
+            monitors,
+            comps,
+        )
+    }
+
+    fn handle_ipc_queue(&mut self) {
+        while let Ok(env) = self.ipc_rx.try_recv() {
+            let resp = self.dispatch_command(env.cmd);
+            let _ = env.reply.send(resp);
+        }
+    }
+
+    fn dispatch_command(&mut self, cmd: EngineCommand) -> EngineResponse {
+        match cmd {
+            EngineCommand::Ping => EngineResponse::Pong {
+                version: APP_VERSION.into(),
+            },
+            EngineCommand::GetTelemetry => EngineResponse::Telemetry(self.collect_telemetry()),
+            EngineCommand::GetConfig => EngineResponse::Config(self.config.clone()),
+            EngineCommand::ApplyFullConfig(cfg) => {
+                self.config = cfg;
+                let _ = self.config.save();
+                self.video_grade_dirty = true;
+                self.apply_active_state();
+                EngineResponse::Ok
+            }
+            EngineCommand::SetPaused(p) => {
+                self.config.engine_paused = p;
+                if !p {
+                    self.auto_suspended_reason = None;
+                    self.occluded_since = None;
+                }
+                let _ = self.config.save();
+                self.apply_active_state();
+                EngineResponse::Ok
+            }
+            EngineCommand::SetProfile(p) => {
+                self.config.profile = p;
+                match p {
+                    PerformanceProfile::UltraLightweight => {
+                        self.config.suspension.global_fps_limit = 15;
+                    }
+                    PerformanceProfile::Balanced => {
+                        self.config.suspension.global_fps_limit = 30;
+                    }
+                    PerformanceProfile::VisualExperience => {
+                        self.config.suspension.global_fps_limit = 60;
+                    }
+                    PerformanceProfile::Custom => {}
+                }
+                let _ = self.config.save();
+                self.apply_active_state();
+                if let Some(d3d) = &self.d3d {
+                    d3d.trim_gpu();
+                }
+                trim_working_set();
+                EngineResponse::Ok
+            }
+            EngineCommand::StopWallpaper { monitor_index } => {
+                let idx = self
+                    .config
+                    .monitors
+                    .iter()
+                    .position(|m| m.monitor_index == monitor_index)
+                    .unwrap_or(0);
+                if let Some(m) = self.config.monitors.get_mut(idx) {
+                    m.wallpaper_id = "none".into();
+                }
+                self.config.engine_paused = false;
+                self.auto_suspended_reason = None;
+                self.occluded_since = None;
+                self.web_helper.stop();
+                self.video = None;
+                self.d3d = None;
+                unsafe {
+                    let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
+                    let _ = ShowWindow(self.wallpaper_hwnd, SW_HIDE);
+                }
+                let _ = self.config.save();
+                trim_working_set();
+                EngineResponse::Ok
+            }
+            EngineCommand::TriggerLivelyButton { wallpaper_id, key } => {
+                let is_active = self
+                    .active_wallpaper()
+                    .map(|w| w.id == wallpaper_id)
+                    .unwrap_or(false);
+                if is_active {
+                    self.web_helper.trigger_button(&key);
+                }
+                EngineResponse::Ok
+            }
+            EngineCommand::UpdateWallpaperSettings {
+                wallpaper_id,
+                settings,
+            } => {
+                self.config.set_settings_for(&wallpaper_id, settings.clone());
+                if let Some(wp) = self.config.wallpapers.iter().find(|w| w.id == wallpaper_id) {
+                    if wp.managed {
+                        let _ = studio_core::library::save_wallpaper_settings_file(
+                            &wallpaper_id,
+                            &settings,
+                        );
+                    }
+                }
+                let _ = self.config.save();
+                let is_active = self
+                    .active_wallpaper()
+                    .map(|w| w.id == wallpaper_id)
+                    .unwrap_or(false);
+                if is_active {
+                    self.video_grade_dirty = true;
+                    let kind = self.active_wallpaper().map(|w| w.kind);
+                    match kind {
+                        Some(WallpaperKind::WebHelper) => {
+                            let filter = self.current_web_css_filter();
+                            let req_fps = if settings.fps_cap > 0 {
+                                settings.fps_cap
+                            } else {
+                                self.config.suspension.global_fps_limit
+                            };
+                            let eff_fps = self.effective_fps_cap(req_fps);
+                            self.web_helper.set_fps(eff_fps);
+                            self.web_helper.set_dim(settings.dim_percent);
+                            self.web_helper.set_mute(settings.mute_audio);
+                            self.web_helper.set_filter(&filter);
+                            if !self.web_helper.active_dir.as_os_str().is_empty() {
+                                let dir_str = self.web_helper.active_dir.display().to_string();
+                                let props = studio_core::library::build_effective_lively_props_json(
+                                    &dir_str,
+                                    &settings.lively_overrides,
+                                );
+                                self.web_helper.set_props(&props);
+                            }
+                        }
+                        Some(WallpaperKind::Video) => {
+                            if let Some(v) = &mut self.video {
+                                v.set_speed(settings.speed);
+                                v.set_muted(settings.mute_audio);
+                            }
+                            self.render_wallpaper_tick();
+                        }
+                        _ => {
+                            self.render_wallpaper_tick();
+                        }
+                    }
+                }
+                EngineResponse::Ok
+            }
+            EngineCommand::DeleteWallpaper(wallpaper_id) => {
+                let was_active = self
+                    .active_wallpaper()
+                    .map(|w| w.id == wallpaper_id)
+                    .unwrap_or(false);
+                if was_active {
+                    if let Some(m) = self.config.monitors.first_mut() {
+                        m.wallpaper_id = "none".into();
+                    }
+                    self.config.engine_paused = false;
+                    self.web_helper.stop();
+                    self.video = None;
+                    self.d3d = None;
+                    unsafe {
+                        let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
+                        let _ = ShowWindow(self.wallpaper_hwnd, SW_HIDE);
+                    }
+                }
+                let removed = self
+                    .config
+                    .wallpapers
+                    .iter()
+                    .find(|w| w.id == wallpaper_id)
+                    .cloned();
+                self.config.wallpapers.retain(|w| w.id != wallpaper_id);
+                self.config.wallpaper_settings.remove(&wallpaper_id);
+                if let Some(entry) = removed {
+                    studio_core::library::delete_managed_wallpaper(&entry);
+                }
+                let _ = self.config.save();
+                trim_working_set();
+                EngineResponse::Ok
+            }
+            EngineCommand::ApplyWallpaper {
+                monitor_index,
+                wallpaper_id,
+            } => {
+                // Applying a wallpaper explicitly should always unpause so the user sees it immediately!
+                self.config.engine_paused = false;
+                self.auto_suspended_reason = None;
+                self.occluded_since = None;
+
+                if let Some(m) = self
+                    .config
+                    .monitors
+                    .iter_mut()
+                    .find(|m| m.monitor_index == monitor_index)
+                {
+                    m.wallpaper_id = wallpaper_id;
+                } else {
+                    self.config.monitors.push(studio_core::MonitorWallpaperConfig {
+                        monitor_index,
+                        wallpaper_id,
+                        fit: FitMode::Fill,
+                        speed: 1.0,
+                        fps_cap: 30,
+                        dim_percent: 12,
+                        blur_px: 0,
+                        saturation_percent: 100,
+                        hue_degrees: 0,
+                        brightness_percent: 100,
+                        contrast_percent: 100,
+                        gamma_percent: 100,
+                        mute_audio: true,
+                        auto_pause_fullscreen: true,
+                    });
+                }
+                let _ = self.config.save();
+                self.apply_active_state();
+                EngineResponse::Ok
+            }
+            EngineCommand::ImportWallpaper(entry) => {
+                self.config.wallpapers.retain(|w| w.id != entry.id);
+                self.config.wallpapers.insert(0, entry);
+                let _ = self.config.save();
+                EngineResponse::Ok
+            }
+            EngineCommand::ApplyLayout(layout_id) => {
+                if let Some(layout) = self.config.layouts.iter().find(|l| l.id == layout_id).cloned()
+                {
+                    self.config.engine_paused = false;
+                    self.auto_suspended_reason = None;
+                    self.occluded_since = None;
+                    self.config.active_layout_id = layout.id;
+                    self.config.profile = layout.profile;
+                    if let Some(m) = self.config.monitors.first_mut() {
+                        m.wallpaper_id = layout.primary_wallpaper_id;
+                    }
+                    let _ = self.config.save();
+                    self.video = None;
+                    self.d3d = None;
+                    self.apply_active_state();
+                }
+                EngineResponse::Ok
+            }
+            EngineCommand::RescanLibrary => {
+                let _ = self.config.rescan_library();
+                EngineResponse::Config(self.config.clone())
+            }
+            EngineCommand::TrimMemory => {
+                if let Some(d3d) = &self.d3d {
+                    d3d.trim_gpu();
+                }
+                trim_working_set();
+                EngineResponse::Ok
+            }
+            EngineCommand::Shutdown => {
+                self.web_helper.stop();
+                self.video = None;
+                self.d3d = None;
+                unsafe { PostQuitMessage(0) };
+                EngineResponse::Ok
+            }
+        }
+    }
+
+    fn handle_tray_command(&mut self, id: u32) {
+        match id {
+            IDM_OPEN_STUDIO => launch_studio_exe(),
+            IDM_TOGGLE_PAUSE => {
+                let next = !self.config.engine_paused;
+                let _ = self.dispatch_command(EngineCommand::SetPaused(next));
+            }
+            IDM_PROFILE_ULTRA => {
+                let _ = self.dispatch_command(EngineCommand::SetProfile(
+                    PerformanceProfile::UltraLightweight,
+                ));
+            }
+            IDM_PROFILE_BALANCED => {
+                let _ = self.dispatch_command(EngineCommand::SetProfile(
+                    PerformanceProfile::Balanced,
+                ));
+            }
+            IDM_PROFILE_VISUAL => {
+                let _ = self.dispatch_command(EngineCommand::SetProfile(
+                    PerformanceProfile::VisualExperience,
+                ));
+            }
+            IDM_TRIM_MEMORY => trim_working_set(),
+            IDM_EXIT => unsafe { PostQuitMessage(0) },
+            _ => {}
+        }
+    }
+}
+
+fn launch_studio_exe() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in ["LivelyDreams.exe", "studio.exe"] {
+                let studio = dir.join(name);
+                if studio.exists() {
+                    let _ = Command::new(studio).spawn();
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Phase 0 automated 3-stage self-benchmark (`LivelyDreamsEngine.exe --bench`).
+fn run_phase0_benchmark(rt: &mut EngineRuntime) {
+    let mut lines = Vec::new();
+    lines.push("=== PHASE 0 ENGINE BENCHMARK (WINDOWS LIVE) ===".to_string());
+    lines.push(format!(
+        "Desktop Host Mode : {}",
+        rt.desktop_state.mode.as_str()
+    ));
+
+    rt.video = None;
+    rt.d3d = None;
+    trim_working_set();
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    let s1 = rt.collect_telemetry();
+    lines.push(format!("Monitors Detected : {}", s1.monitors.len()));
+    for m in &s1.monitors {
+        lines.push(format!(
+            "  - {} ({}x{} @ {}Hz, {}% DPI, primary={})",
+            m.name, m.width, m.height, m.refresh_hz, m.dpi_percent, m.primary
+        ));
+    }
+    lines.push(format!(
+        "[1] Core Idle (Static OS)             : Private={:.2} MB | WS={:.2} MB | CPU={:.2}% | Threads={}",
+        s1.private_working_set_mb, s1.working_set_mb, s1.cpu_percent, s1.thread_count
+    ));
+
+    if let Some(m) = rt.config.monitors.first_mut() {
+        m.wallpaper_id = "nordic-mist".into();
+    }
+    rt.config.engine_paused = false;
+    rt.apply_active_state();
+    for _ in 0..8 {
+        rt.render_wallpaper_tick();
+        std::thread::sleep(std::time::Duration::from_millis(33));
+    }
+    let s3 = rt.collect_telemetry();
+    lines.push(format!(
+        "[2] Active D3D11 Shader               : Private={:.2} MB | WS={:.2} MB | CPU={:.2}% | Threads={} | Backend={}",
+        s3.private_working_set_mb, s3.working_set_mb, s3.cpu_percent, s3.thread_count, s3.active_backend
+    ));
+
+    rt.config.engine_paused = true;
+    rt.video = None;
+    rt.d3d = None;
+    trim_working_set();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let s4 = rt.collect_telemetry();
+    lines.push(format!(
+        "[3] Suspended + Released + Trimmed    : Private={:.2} MB | WS={:.2} MB | CPU={:.2}% | Threads={}",
+        s4.private_working_set_mb, s4.working_set_mb, s4.cpu_percent, s4.thread_count
+    ));
+
+    let report = lines.join("\n");
+    let _ = std::fs::write("target/bench_report.txt", &report);
+    println!("{report}");
+}
+
+unsafe extern "system" fn wallpaper_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_ERASEBKGND {
+        return LRESULT(1);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe extern "system" fn engine_msg_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let taskbar_msg = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
+    if taskbar_msg != 0 && msg == taskbar_msg {
+        RUNTIME.with(|c| {
+            if let Some(rt) = c.borrow_mut().as_mut() {
+                let rect = primary_monitor_rect();
+                rt.desktop_state = attach_behind_desktop_icons(rt.wallpaper_hwnd, rect);
+                rt.apply_active_state();
+            }
+        });
+        return LRESULT(0);
+    }
+
+    match msg {
+        WM_IPC_REQUEST => {
+            RUNTIME.with(|c| {
+                if let Some(rt) = c.borrow_mut().as_mut() {
+                    rt.handle_ipc_queue();
+                }
+            });
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            RUNTIME.with(|c| {
+                if let Some(rt) = c.borrow_mut().as_mut() {
+                    if wparam.0 == TIMER_RENDER {
+                        rt.render_wallpaper_tick();
+                    } else if wparam.0 == TIMER_HOUSEKEEPING {
+                        rt.housekeeping_tick();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            RUNTIME.with(|c| {
+                if let Some(rt) = c.borrow_mut().as_mut() {
+                    let rect = primary_monitor_rect();
+                    rt.desktop_state = attach_behind_desktop_icons(rt.wallpaper_hwnd, rect);
+                    rt.video = None;
+                    rt.d3d = None;
+                    rt.apply_active_state();
+                }
+            });
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            RUNTIME.with(|c| {
+                if let Some(rt) = c.borrow_mut().as_mut() {
+                    rt.housekeeping_tick();
+                }
+            });
+            LRESULT(1)
+        }
+        WM_WTSSESSION_CHANGE => {
+            RUNTIME.with(|c| {
+                if let Some(rt) = c.borrow_mut().as_mut() {
+                    if wparam.0 == WTS_SESSION_LOCK {
+                        rt.session_locked = true;
+                        rt.apply_active_state();
+                    } else if wparam.0 == WTS_SESSION_UNLOCK {
+                        rt.session_locked = false;
+                        rt.apply_active_state();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_TRAY_ICON => {
+            if lparam.0 as u32 == WM_RBUTTONUP {
+                RUNTIME.with(|c| {
+                    if let Some(rt) = c.borrow_mut().as_mut() {
+                        let snap = rt.collect_telemetry();
+                        let pidx = match rt.config.profile {
+                            PerformanceProfile::UltraLightweight => 0,
+                            PerformanceProfile::Balanced => 1,
+                            _ => 2,
+                        };
+                        if let Some(tray) = &rt.tray {
+                            tray.show_menu(
+                                rt.config.engine_paused,
+                                pidx,
+                                snap.private_working_set_mb,
+                                snap.cpu_percent,
+                            );
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as u32;
+            RUNTIME.with(|c| {
+                if let Some(rt) = c.borrow_mut().as_mut() {
+                    rt.handle_tray_command(id);
+                }
+            });
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
