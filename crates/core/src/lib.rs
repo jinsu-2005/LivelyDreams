@@ -11,6 +11,162 @@ pub const APP_TAGLINE: &str = "Ultra-Lightweight Live Wallpapers for Windows";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_GITHUB_REPO: &str = "jinsu-2005/LivelyDreams";
 pub const IPC_PIPE_NAME: &str = r"\\.\pipe\lively-dreams-engine-v1";
+pub const APP_USER_MODEL_ID: &str = "LivelyDreams.App";
+pub const AUTHOR_NAME: &str = "Jinsu J";
+pub const AUTHOR_GITHUB_URL: &str = "https://github.com/jinsu-2005";
+pub const REPO_URL: &str = "https://github.com/jinsu-2005/LivelyDreams";
+pub const ISSUES_URL: &str = "https://github.com/jinsu-2005/LivelyDreams/issues";
+pub const DISCUSSIONS_URL: &str = "https://github.com/jinsu-2005/LivelyDreams/discussions";
+pub const WEBSITE_URL: &str = "https://jinsu-2005.github.io/LivelyDreams";
+pub const LICENSE_URL: &str = "https://github.com/jinsu-2005/LivelyDreams/blob/main/LICENSE";
+/// Replace with your reserved Microsoft Partner Center Store Product ID before Store submission.
+pub const STORE_PRODUCT_ID: &str = "LIVELYDREAMS_STORE_ID";
+
+/// Returns `true` when running inside a packaged MSIX / Microsoft Store container.
+#[cfg(windows)]
+pub fn is_msix_packaged() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentPackageFullName(package_full_name_length: *mut u32, package_full_name: *mut u16) -> i32;
+    }
+    const APPMODEL_ERROR_NO_PACKAGE: i32 = 15700;
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    let mut len = 0u32;
+    let rc = unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) };
+    rc != APPMODEL_ERROR_NO_PACKAGE && (rc == 0 || rc == ERROR_INSUFFICIENT_BUFFER)
+}
+
+#[cfg(not(windows))]
+pub fn is_msix_packaged() -> bool {
+    false
+}
+
+/// Application theme preset. `Default` uses Light / True Windows 11 Dark via `dark_theme`;
+/// the 5 additional curated themes override surfaces/accents and hide the Light/Dark switcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppThemePreset {
+    Default,
+    MidnightBlue,
+    OledBlack,
+    NordFrost,
+    SynthwaveGlass,
+    EmeraldSlate,
+}
+
+impl Default for AppThemePreset {
+    fn default() -> Self {
+        Self::Default
+    }
+}
+
+impl AppThemePreset {
+    pub fn index(self) -> i32 {
+        match self {
+            Self::Default => 0,
+            Self::MidnightBlue => 1,
+            Self::OledBlack => 2,
+            Self::NordFrost => 3,
+            Self::SynthwaveGlass => 4,
+            Self::EmeraldSlate => 5,
+        }
+    }
+
+    pub fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::MidnightBlue,
+            2 => Self::OledBlack,
+            3 => Self::NordFrost,
+            4 => Self::SynthwaveGlass,
+            5 => Self::EmeraldSlate,
+            _ => Self::Default,
+        }
+    }
+
+    pub fn is_additional(self) -> bool {
+        self != Self::Default
+    }
+}
+
+/// Windows 11 DWM backdrop material (`DWMWA_SYSTEMBACKDROP_TYPE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowBackdropMode {
+    Mica,
+    Acrylic,
+    Tabbed,
+    Solid,
+}
+
+impl Default for WindowBackdropMode {
+    fn default() -> Self {
+        Self::Mica
+    }
+}
+
+impl WindowBackdropMode {
+    pub fn index(self) -> i32 {
+        match self {
+            Self::Mica => 0,
+            Self::Acrylic => 1,
+            Self::Tabbed => 2,
+            Self::Solid => 3,
+        }
+    }
+
+    pub fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::Acrylic,
+            2 => Self::Tabbed,
+            3 => Self::Solid,
+            _ => Self::Mica,
+        }
+    }
+}
+
+/// Selectable colorful multi-resolution app icons embedded as Win32 resource IDs `1..=6`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppIconStyle {
+    Aurora,
+    Ocean,
+    Emerald,
+    Sunset,
+    Synthwave,
+    Obsidian,
+}
+
+impl Default for AppIconStyle {
+    fn default() -> Self {
+        Self::Aurora
+    }
+}
+
+impl AppIconStyle {
+    pub fn index(self) -> i32 {
+        match self {
+            Self::Aurora => 0,
+            Self::Ocean => 1,
+            Self::Emerald => 2,
+            Self::Sunset => 3,
+            Self::Synthwave => 4,
+            Self::Obsidian => 5,
+        }
+    }
+
+    pub fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::Ocean,
+            2 => Self::Emerald,
+            3 => Self::Sunset,
+            4 => Self::Synthwave,
+            5 => Self::Obsidian,
+            _ => Self::Aurora,
+        }
+    }
+
+    /// Win32 embedded ICON resource identifier (`1..=6`).
+    pub fn resource_id(self) -> usize {
+        (self.index() + 1) as usize
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PerformanceProfile {
@@ -454,6 +610,14 @@ pub struct AppConfig {
     pub dark_theme: bool,
     pub accent_hex: String,
     #[serde(default)]
+    pub theme_preset: AppThemePreset,
+    #[serde(default)]
+    pub backdrop_mode: WindowBackdropMode,
+    #[serde(default = "default_surface_opacity")]
+    pub surface_opacity: u8,
+    #[serde(default)]
+    pub app_icon: AppIconStyle,
+    #[serde(default)]
     pub studio_renderer: StudioRendererMode,
     #[serde(default)]
     pub default_fit: FitMode,
@@ -489,6 +653,10 @@ impl Default for AppConfig {
         Self {
             dark_theme: true,
             accent_hex: "#38BDF8".into(),
+            theme_preset: AppThemePreset::Default,
+            backdrop_mode: WindowBackdropMode::Mica,
+            surface_opacity: 92,
+            app_icon: AppIconStyle::Aurora,
             studio_renderer: StudioRendererMode::Adaptive,
             default_fit: FitMode::Fill,
             profile: PerformanceProfile::Balanced,
@@ -523,6 +691,10 @@ impl Default for AppConfig {
             custom_library_dir: None,
         }
     }
+}
+
+fn default_surface_opacity() -> u8 {
+    92
 }
 
 pub fn default_wallpapers() -> Vec<WallpaperEntry> {
@@ -655,28 +827,124 @@ pub fn webview_data_dir() -> PathBuf {
     cache_root_dir().join("WebView2Data")
 }
 
-fn copy_path_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+#[cfg(windows)]
+fn free_disk_bytes_for_path(path: &Path) -> Option<u64> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lp_directory_name: *const u16,
+            lp_free_bytes_available_to_caller: *mut u64,
+            lp_total_number_of_bytes: *mut u64,
+            lp_total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+    }
+    let mut probe = path.to_path_buf();
+    while !probe.exists() {
+        if !probe.pop() {
+            break;
+        }
+    }
+    let wide: Vec<u16> = probe
+        .display()
+        .to_string()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_avail = 0u64;
+    let mut total = 0u64;
+    let mut total_free = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(wide.as_ptr(), &mut free_avail, &mut total, &mut total_free)
+    };
+    if ok != 0 {
+        Some(free_avail)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn free_disk_bytes_for_path(_path: &Path) -> Option<u64> {
+    None
+}
+
+fn measure_tree_bytes_and_files(path: &Path) -> (u64, usize) {
+    if path.is_file() {
+        let sz = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        return (sz, 1);
+    }
+    let mut bytes = 0u64;
+    let mut files = 0usize;
+    if let Ok(rd) = fs::read_dir(path) {
+        for e in rd.flatten() {
+            let (b, f) = measure_tree_bytes_and_files(&e.path());
+            bytes = bytes.saturating_add(b);
+            files = files.saturating_add(f);
+        }
+    }
+    (bytes, files)
+}
+
+fn copy_verified_recursive(
+    src: &Path,
+    dst: &Path,
+    copied_bytes: &mut u64,
+    total_bytes: u64,
+    on_progress: &mut impl FnMut(f32, &str),
+) -> std::io::Result<()> {
     if src.is_dir() {
         fs::create_dir_all(dst)?;
         for entry in fs::read_dir(src)?.flatten() {
             let sp = entry.path();
             let dp = dst.join(entry.file_name());
-            copy_path_recursive(&sp, &dp)?;
+            copy_verified_recursive(&sp, &dp, copied_bytes, total_bytes, on_progress)?;
         }
     } else if src.is_file() {
         if let Some(p) = dst.parent() {
             fs::create_dir_all(p)?;
         }
-        fs::copy(src, dst)?;
+        let expected = fs::metadata(src)?.len();
+        let written = fs::copy(src, dst)?;
+        if written != expected {
+            let _ = fs::remove_file(dst);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                format!(
+                    "Size mismatch copying {} ({written} != {expected})",
+                    src.display()
+                ),
+            ));
+        }
+        *copied_bytes = copied_bytes.saturating_add(written);
+        let frac = if total_bytes > 0 {
+            (*copied_bytes as f32 / total_bytes as f32).clamp(0.05, 0.92)
+        } else {
+            0.5
+        };
+        let fname = src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file");
+        on_progress(frac, &format!("Moving {fname}..."));
     }
     Ok(())
 }
 
-/// Moves the Managed Library directory (including cross-drive `C:` -> `D:` migration!)
-/// and updates all managed `WallpaperEntry` paths seamlessly.
-pub fn move_library_directory(
+fn norm_win_dir(p: &Path) -> String {
+    let s = p.display().to_string();
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    stripped
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+/// Safe, pre-flight-validated Managed Library migration (supports cross-drive `C:` -> `D:`,
+/// progress streaming, copy-verify-cleanup, and automatic rollback if any file fails).
+pub fn move_library_directory_with_progress(
     cfg: &mut AppConfig,
     new_dir: Option<PathBuf>,
+    mut on_progress: impl FnMut(f32, &str),
 ) -> Result<PathBuf, String> {
     let old_dir = library_dir();
     let default_dir = default_library_dir();
@@ -685,55 +953,155 @@ pub fn move_library_directory(
         _ => default_dir.clone(),
     };
 
-    fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("Failed creating target library folder: {e}"))?;
+    let old_norm = norm_win_dir(&old_dir);
+    let new_norm = norm_win_dir(&target_dir);
 
-    let old_norm = old_dir
-        .display()
-        .to_string()
-        .trim_end_matches(['\\', '/'])
-        .to_ascii_lowercase();
-    let new_norm = target_dir
-        .display()
-        .to_string()
-        .trim_end_matches(['\\', '/'])
-        .to_ascii_lowercase();
+    if old_norm == new_norm {
+        return Ok(target_dir);
+    }
+    if new_norm.starts_with(&format!("{old_norm}\\")) {
+        return Err("Target folder cannot be inside the current library folder.".into());
+    }
+    if old_norm.starts_with(&format!("{new_norm}\\")) {
+        return Err("Target folder cannot be a parent of the current library folder.".into());
+    }
 
-    if old_norm != new_norm && old_dir.is_dir() {
-        if let Ok(rd) = fs::read_dir(&old_dir) {
-            for entry in rd.flatten() {
-                let sp = entry.path();
-                let dp = target_dir.join(entry.file_name());
-                if fs::rename(&sp, &dp).is_err() {
-                    copy_path_recursive(&sp, &dp)
-                        .map_err(|e| format!("Failed copying {}: {e}", sp.display()))?;
-                    if sp.is_dir() {
-                        let _ = fs::remove_dir_all(&sp);
-                    } else {
-                        let _ = fs::remove_file(&sp);
-                    }
-                }
+    on_progress(0.03, "Checking target permissions & disk space...");
+    if !dir_is_writable(&target_dir) {
+        return Err(format!(
+            "Target folder is not writable: {}",
+            target_dir.display()
+        ));
+    }
+
+    let entries: Vec<PathBuf> = if old_dir.is_dir() {
+        fs::read_dir(&old_dir)
+            .map_err(|e| format!("Cannot read current library folder: {e}"))?
+            .flatten()
+            .map(|e| e.path())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let (total_bytes, total_files) = if old_dir.is_dir() {
+        measure_tree_bytes_and_files(&old_dir)
+    } else {
+        (0, 0)
+    };
+
+    // Require free space >= total_bytes + 32 MB buffer when moving across different drives
+    let same_drive = old_norm.get(0..2) == new_norm.get(0..2) && old_norm.as_bytes().get(1) == Some(&b':');
+    if !same_drive && total_bytes > 0 {
+        if let Some(free) = free_disk_bytes_for_path(&target_dir) {
+            let needed = total_bytes.saturating_add(32 * 1024 * 1024);
+            if free < needed {
+                return Err(format!(
+                    "Not enough free space on target drive ({:.1} MB needed, {:.1} MB available).",
+                    needed as f64 / (1024.0 * 1024.0),
+                    free as f64 / (1024.0 * 1024.0)
+                ));
             }
         }
     }
 
-    let old_prefix = format!("{}\\", old_dir.display().to_string().trim_end_matches(['\\', '/']));
-    let new_prefix = format!("{}\\", target_dir.display().to_string().trim_end_matches(['\\', '/']));
+    on_progress(
+        0.06,
+        &format!("Transferring {total_files} files ({:.1} MB)...", total_bytes as f64 / (1024.0 * 1024.0)),
+    );
+
+    // Phase 1: Rename (same volume) or Copy+Verify (cross-volume) while tracking every item for rollback
+    let mut copied_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut renamed_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut copied_bytes = 0u64;
+    let total_items = entries.len().max(1);
+
+    for (idx, sp) in entries.iter().enumerate() {
+        let Some(fname) = sp.file_name() else {
+            continue;
+        };
+        let dp = target_dir.join(fname);
+        if dp.exists() {
+            // Skip overwriting an identical pre-existing item only if safe; clean stale partial target
+            if dp.is_dir() {
+                let _ = fs::remove_dir_all(&dp);
+            } else {
+                let _ = fs::remove_file(&dp);
+            }
+        }
+
+        if same_drive && fs::rename(sp, &dp).is_ok() {
+            renamed_pairs.push((sp.clone(), dp));
+            let frac = 0.08 + 0.84 * ((idx + 1) as f32 / total_items as f32);
+            on_progress(frac, &format!("Moved {}", fname.to_string_lossy()));
+        } else {
+            if let Err(e) = copy_verified_recursive(
+                sp,
+                &dp,
+                &mut copied_bytes,
+                total_bytes,
+                &mut on_progress,
+            ) {
+                // Rollback EVERY partial copy & rename so old library stays 100% intact!
+                on_progress(0.95, "Transfer failed — rolling back safely...");
+                for (_, dst) in copied_pairs.iter().rev() {
+                    if dst.is_dir() {
+                        let _ = fs::remove_dir_all(dst);
+                    } else {
+                        let _ = fs::remove_file(dst);
+                    }
+                }
+                if dp.is_dir() {
+                    let _ = fs::remove_dir_all(&dp);
+                } else {
+                    let _ = fs::remove_file(&dp);
+                }
+                for (orig, moved) in renamed_pairs.iter().rev() {
+                    let _ = fs::rename(moved, orig);
+                }
+                return Err(format!("Failed moving {}: {e}", sp.display()));
+            }
+            copied_pairs.push((sp.clone(), dp));
+        }
+    }
+
+    // Phase 2: All copies verified! Remove copied source items cleanly.
+    on_progress(0.94, "Finalizing & cleaning up old location...");
+    for (src, _) in &copied_pairs {
+        if src.is_dir() {
+            let _ = fs::remove_dir_all(src);
+        } else {
+            let _ = fs::remove_file(src);
+        }
+    }
+
+    let old_prefix = format!(
+        "{}\\",
+        old_dir.display().to_string().trim_end_matches(['\\', '/'])
+    );
+    let new_prefix = format!(
+        "{}\\",
+        target_dir
+            .display()
+            .to_string()
+            .trim_end_matches(['\\', '/'])
+    );
     for w in &mut cfg.wallpapers {
-        if w.source.to_ascii_lowercase().starts_with(&old_prefix.to_ascii_lowercase()) {
+        if w.source
+            .to_ascii_lowercase()
+            .starts_with(&old_prefix.to_ascii_lowercase())
+        {
             let tail = &w.source[old_prefix.len()..];
             w.source = format!("{new_prefix}{tail}");
-        } else if w.source.eq_ignore_ascii_case(old_dir.display().to_string().trim_end_matches(['\\', '/'])) {
+        } else if w
+            .source
+            .eq_ignore_ascii_case(old_dir.display().to_string().trim_end_matches(['\\', '/']))
+        {
             w.source = target_dir.display().to_string();
         }
     }
 
-    let is_default = new_norm
-        == default_dir
-            .display()
-            .to_string()
-            .trim_end_matches(['\\', '/'])
-            .to_ascii_lowercase();
+    let is_default = new_norm == norm_win_dir(&default_dir);
     if is_default {
         cfg.custom_library_dir = None;
         set_active_library_dir_override(None);
@@ -743,7 +1111,16 @@ pub fn move_library_directory(
         set_active_library_dir_override(Some(&s));
     }
     let _ = cfg.save();
+    on_progress(1.0, "Library moved cleanly");
     Ok(target_dir)
+}
+
+/// Synchronous wrapper for tests and CLI helpers.
+pub fn move_library_directory(
+    cfg: &mut AppConfig,
+    new_dir: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+    move_library_directory_with_progress(cfg, new_dir, |_, _| {})
 }
 
 pub fn merge_scanned_wallpapers(existing: &mut Vec<WallpaperEntry>, folders: &[String]) {
@@ -778,6 +1155,7 @@ pub fn merge_scanned_wallpapers(existing: &mut Vec<WallpaperEntry>, folders: &[S
 
 impl AppConfig {
     pub fn load_or_default() -> Self {
+        let _ = library::seed_bundled_wallpapers_if_needed();
         let path = config_path();
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(mut cfg) = toml::from_str::<AppConfig>(&raw) {

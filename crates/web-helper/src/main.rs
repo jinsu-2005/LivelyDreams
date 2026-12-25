@@ -24,6 +24,7 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowExW,
     FindWindowW, GetClassNameW, GetCursorPos, GetMessageW, GetParent, GetWindow,
@@ -273,6 +274,7 @@ fn main() {
     };
 
     unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(w!("LivelyDreams.App"));
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
@@ -1020,8 +1022,20 @@ fn overlay_and_lively_bridge_js(
     if(!desktopMode || document.getElementById('__ld_desktop_css')) return;
     var st = document.createElement('style');
     st.id = '__ld_desktop_css';
-    st.textContent = '#gear,#hint,.yf-fab,.dg.ac,#panel:not(.open){{display:none!important;visibility:hidden!important;pointer-events:none!important;}} html,body{{overflow:hidden!important;margin:0!important;}} html.__ld_paused *,html.__ld_paused *::before,html.__ld_paused *::after{{animation-play-state:paused!important;transition:none!important;}}';
+    st.textContent = '#gear,#hint,.yf-fab,.yf-gear,.yf-panel,.bk-gear,.bk-panel,.bk-hint,.dg.ac,#panel:not(.open),#settings-btn,#settings-toggle,.settings-btn,.settings-toggle,.settings-fab,[id*="settings-fab"],[class*="settings-fab"],[data-ld-hide-desktop]{{display:none!important;visibility:hidden!important;pointer-events:none!important;opacity:0!important;}} html,body{{overflow:hidden!important;margin:0!important;}} html.__ld_paused *,html.__ld_paused *::before,html.__ld_paused *::after{{animation-play-state:paused!important;transition:none!important;}}';
     (document.head || document.documentElement).appendChild(st);
+  }}
+  if(typeof window.wallpaperRegisterAudioListener !== 'function'){{
+    window.wallpaperRegisterAudioListener = function(_cb){{}};
+  }}
+  function hexToWeRgb(v){{
+    if(typeof v === 'string' && /^#[0-9a-fA-F]{{6}}$/.test(v)){{
+      var r = (parseInt(v.slice(1,3),16)/255).toFixed(4);
+      var g = (parseInt(v.slice(3,5),16)/255).toFixed(4);
+      var b = (parseInt(v.slice(5,7),16)/255).toFixed(4);
+      return r + ' ' + g + ' ' + b;
+    }}
+    return v;
   }}
 
   function applyDim(a){{
@@ -1058,7 +1072,7 @@ fn overlay_and_lively_bridge_js(
             if(btns && btns[v]){{ v = btns[v].getAttribute('data-v'); }}
           }}catch(_e){{}}
         }}
-        weObj[k] = {{ value: v }};
+        weObj[k] = {{ value: hexToWeRgb(v) }};
       }}
       try{{ window.wallpaperPropertyListener.applyUserProperties(weObj); }}catch(_e){{}}
     }}

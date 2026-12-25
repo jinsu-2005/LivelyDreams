@@ -53,11 +53,26 @@ fn embed_windows_resources(product: &str, description: &str, internal: &str, ori
     let res_path = out_dir.join("livelydreams.res");
     std::fs::write(&manifest_path, MANIFEST).expect("write manifest");
 
-    let icon_line = if ico_path.is_file() {
-        format!("1 ICON \"{}\"\n", ico_path.display().to_string().replace('\\', "/"))
-    } else {
-        String::new()
-    };
+    let icon_names = ["aurora", "ocean", "emerald", "sunset", "synthwave", "obsidian"];
+    let mut icon_line = String::new();
+    for (idx, name) in icon_names.iter().enumerate() {
+        let p = manifest_dir.join(format!("../../assets/icons/themes/{name}.ico"));
+        println!("cargo:rerun-if-changed={}", p.display());
+        let chosen = if p.is_file() {
+            Some(p)
+        } else if idx == 0 && ico_path.is_file() {
+            Some(ico_path.clone())
+        } else {
+            None
+        };
+        if let Some(ip) = chosen {
+            icon_line.push_str(&format!(
+                "{} ICON \"{}\"\n",
+                idx + 1,
+                ip.display().to_string().replace('\\', "/")
+            ));
+        }
+    }
     let manifest_escaped = manifest_path.display().to_string().replace('\\', "/");
     let ver = env!("CARGO_PKG_VERSION");
     let ver_csv = version_to_csv(ver);
