@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  IgnorableNamespaces="uap uap10 rescap desktop">
+
+  <!--
+    Microsoft Store Partner Center values:
+    Replace Identity Name, Publisher, and PublisherDisplayName with your
+    reserved Partner Center identity before uploading to the Microsoft Store.
+  -->
+  <Identity
+    Name="Jinsu.LivelyDreams"
+    Publisher="CN=LivelyDreams"
+    Version="0.4.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>LivelyDreams</DisplayName>
+    <PublisherDisplayName>LivelyDreams</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Ultra-lightweight native Windows 11/10 live wallpaper engine built in Rust with Direct3D 11, DXVA hardware video decoding, and isolated WebView2 support.</Description>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="LivelyDreamsApp"
+      Executable="LivelyDreams.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="LivelyDreams"
+        Description="Native Windows 11/10 live wallpaper engine with ultra-low RAM and GPU usage."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile
+          ShortName="LivelyDreams"
+          Wide310x150Logo="Assets\Wide310x150Logo.png"
+          Square310x310Logo="Assets\LargeTile.png"
+          Square71x71Logo="Assets\SmallTile.png">
+          <uap:ShowNameOnTiles>
+            <uap:ShowOn Tile="square150x150Logo" />
+            <uap:ShowOn Tile="wide310x150Logo" />
+            <uap:ShowOn Tile="square310x310Logo" />
+          </uap:ShowNameOnTiles>
+        </uap:DefaultTile>
+        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#0C101A" />
+      </uap:VisualElements>
+
+      <Extensions>
+        <desktop:Extension Category="windows.startupTask" Executable="LivelyDreamsEngine.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="LivelyDreamsEngineStartup" Enabled="false" DisplayName="LivelyDreams Background Engine" />
+        </desktop:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="livelydreams-pkg">
+            <uap:DisplayName>LivelyDreams Wallpaper Archive</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.pkg</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>
