@@ -1,0 +1,2217 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-profile="balanced">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Studio — Interactive UI Prototype</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --bg-canvas: #0B0D10;
+    --bg-rail: #101318;
+    --bg-surface: #151921;
+    --bg-surface-2: #191F29;
+    --bg-hover: #1E2532;
+    --bg-input: #0F1218;
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text-primary: #F1F5F9;
+    --text-secondary: #94A3B8;
+    --text-muted: #64748B;
+    --accent: #38BDF8;
+    --accent-hover: #7DD3FC;
+    --accent-tint: rgba(56, 189, 248, 0.14);
+    --accent-ring: rgba(56, 189, 248, 0.42);
+    --on-accent: #04131C;
+    --eco: #34D399;
+    --eco-tint: rgba(52, 211, 153, 0.14);
+    --mod: #FBBF24;
+    --mod-tint: rgba(251, 191, 36, 0.14);
+    --warn: #F87171;
+    --warn-tint: rgba(248, 113, 113, 0.14);
+    --radius-frame: 14px;
+    --radius-card: 12px;
+    --radius-ctl: 8px;
+    --t-fast: 90ms;
+    --t-mid: 160ms;
+    --t-drawer: 200ms;
+    --ease: cubic-bezier(0.2, 0.9, 0.2, 1);
+    --font-sans: 'Geist', 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    --shadow-card: 0 8px 28px rgba(0,0,0,0.34);
+  }
+
+  [data-theme="light"] {
+    --bg-canvas: #F3F5F8;
+    --bg-rail: #E9EEF4;
+    --bg-surface: #FFFFFF;
+    --bg-surface-2: #F8FAFC;
+    --bg-hover: #E6ECF4;
+    --bg-input: #F1F5F9;
+    --border-subtle: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --text-primary: #0F172A;
+    --text-secondary: #475569;
+    --text-muted: #64748B;
+    --accent: #0284C7;
+    --accent-hover: #0369A1;
+    --accent-tint: rgba(2, 132, 199, 0.12);
+    --accent-ring: rgba(2, 132, 199, 0.35);
+    --on-accent: #FFFFFF;
+    --eco: #059669;
+    --eco-tint: rgba(5, 150, 105, 0.12);
+    --mod: #D97706;
+    --mod-tint: rgba(217, 119, 6, 0.12);
+    --warn: #DC2626;
+    --warn-tint: rgba(220, 38, 38, 0.12);
+    --shadow-card: 0 8px 24px rgba(15,23,42,0.08);
+  }
+
+  [data-profile="ultra"] {
+    --t-fast: 0ms;
+    --t-mid: 0ms;
+    --t-drawer: 0ms;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; background: var(--bg-canvas); color: var(--text-primary); font-family: var(--font-sans); font-size: 13.5px; line-height: 1.4; -webkit-font-smoothing: antialiased; user-select: none; }
+  button, input, select { font-family: inherit; color: inherit; }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.22); border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(148,163,184,0.38); }
+
+  .app-shell { display: flex; flex-direction: column; height: 100vh; width: 100vw; background: var(--bg-canvas); }
+
+  /* Frameless 42px Native Titlebar */
+  .titlebar {
+    height: 42px; min-height: 42px;
+    background: var(--bg-rail);
+    border-bottom: 1px solid var(--border-subtle);
+    display: grid; grid-template-columns: 216px 1fr auto;
+    align-items: center; padding: 0 8px 0 16px; gap: 12px; z-index: 40;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 13.5px; letter-spacing: -0.015em; }
+  .brand-mark {
+    width: 22px; height: 22px; border-radius: 6px;
+    background: var(--accent-tint); border: 1px solid var(--accent-ring);
+    display: grid; place-items: center; color: var(--accent);
+  }
+
+  /* Telemetry Pill */
+  .telemetry-wrap { display: flex; justify-content: center; position: relative; }
+  .telemetry-pill {
+    display: inline-flex; align-items: center; gap: 9px; white-space: nowrap; flex-shrink: 0;
+    background: var(--bg-surface); border: 1px solid var(--border-subtle);
+    border-radius: 999px; padding: 4px 13px; cursor: pointer;
+    font-size: 11.5px; color: var(--text-secondary);
+    transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+  }
+  .telemetry-pill:hover { border-color: var(--accent-ring); background: var(--bg-hover); color: var(--text-primary); }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--eco); box-shadow: 0 0 7px var(--eco); flex-shrink: 0; }
+  .status-dot.paused { background: var(--mod); box-shadow: 0 0 7px var(--mod); }
+  .pill-sep { opacity: 0.3; }
+  .pill-val { color: var(--text-primary); font-weight: 500; }
+
+  .title-right { display: flex; align-items: center; gap: 6px; }
+  .title-divider { width: 1px; height: 18px; background: var(--border-subtle); margin: 0 4px; }
+  .win-caption-group { display: flex; align-items: center; gap: 2px; }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 30px; padding: 0 12px; border-radius: var(--radius-ctl);
+    font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+    border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-primary);
+    transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+  }
+  .btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+  .btn:active { transform: scale(0.98); }
+  .btn-primary { background: var(--accent); border-color: transparent; color: var(--on-accent); font-weight: 600; }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-outline-accent { background: var(--accent-tint); border-color: var(--accent-ring); color: var(--accent); }
+  .btn-outline-accent:hover { background: rgba(56,189,248,0.22); }
+  .btn-ghost { background: transparent; border-color: transparent; color: var(--text-secondary); }
+  .btn-ghost:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .btn-danger { background: var(--warn-tint); border-color: rgba(248,113,113,0.34); color: var(--warn); }
+  .btn-danger:hover { background: rgba(248,113,113,0.22); }
+  .btn-sm { height: 26px; padding: 0 9px; font-size: 11.5px; }
+  .btn-icon { width: 28px; height: 26px; padding: 0; }
+
+  .win-ctl {
+    width: 34px; height: 28px; border: none; background: transparent;
+    color: var(--text-secondary); border-radius: 6px; cursor: pointer;
+    display: grid; place-items: center; transition: background var(--t-fast), color var(--t-fast);
+  }
+  .win-ctl:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .win-ctl.close:hover { background: #E11D48; color: #FFFFFF; }
+
+  /* Body */
+  .app-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+
+  /* Sidebar Rail */
+  .sidebar {
+    width: 216px; min-width: 216px;
+    background: var(--bg-rail); border-right: 1px solid var(--border-subtle);
+    display: flex; flex-direction: column; padding: 12px 10px; gap: 3px;
+  }
+  .nav-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 11px; border-radius: var(--radius-ctl);
+    font-size: 13px; font-weight: 500; color: var(--text-secondary);
+    cursor: pointer; border: 1px solid transparent; background: transparent; width: 100%; text-align: left;
+    transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+  }
+  .nav-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .nav-item.active { background: var(--accent-tint); color: var(--accent); border-color: rgba(56, 189, 248, 0.24); }
+  .nav-count {
+    margin-left: auto; font-size: 10.5px; color: var(--text-muted);
+    background: var(--bg-surface); padding: 1px 6px; border-radius: 99px;
+  }
+  .nav-item.active .nav-count { background: rgba(56,189,248,0.18); color: var(--accent); }
+  .update-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+    margin-left: auto; box-shadow: 0 0 6px var(--accent);
+  }
+
+  .sidebar-spacer { flex: 1; }
+  .profile-box { border-top: 1px solid var(--border-subtle); padding-top: 10px; margin-top: 8px; }
+  .profile-box-head {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--text-muted); padding: 0 4px 7px;
+  }
+  .profile-seg {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px;
+    background: var(--bg-canvas); border: 1px solid var(--border-subtle);
+    padding: 3px; border-radius: 9px;
+  }
+  .profile-seg button {
+    border: none; background: transparent; color: var(--text-secondary);
+    font-size: 11px; font-weight: 500; padding: 6px 2px; border-radius: 6px; cursor: pointer;
+    transition: all var(--t-fast) var(--ease);
+  }
+  .profile-seg button:hover { color: var(--text-primary); }
+  .profile-seg button.active { background: var(--accent-tint); color: var(--accent); font-weight: 600; }
+
+  /* Main Workspace */
+  .main-view { flex: 1; min-width: 0; display: flex; overflow: hidden; position: relative; }
+  .workspace-scroll { flex: 1; min-width: 0; overflow-y: auto; padding: 20px 24px 28px; }
+  .view-section { display: none; animation: fadeIn var(--t-mid) var(--ease); }
+  .view-section.active { display: block; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+
+  .page-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    margin-bottom: 18px; flex-wrap: wrap;
+  }
+  .page-title { font-size: 19px; font-weight: 600; letter-spacing: -0.02em; }
+
+  .segmented {
+    display: inline-flex; background: var(--bg-surface); border: 1px solid var(--border-subtle);
+    padding: 3px; border-radius: 9px; gap: 2px;
+  }
+  .segmented button {
+    border: none; background: transparent; color: var(--text-secondary);
+    padding: 5px 11px; font-size: 12px; font-weight: 500; border-radius: 6px; cursor: pointer;
+    transition: all var(--t-fast) var(--ease);
+  }
+  .segmented button:hover { color: var(--text-primary); }
+  .segmented button.active { background: var(--bg-hover); color: var(--accent); box-shadow: inset 0 0 0 1px rgba(56,189,248,0.25); }
+
+  .card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-card); padding: 16px; }
+  .card-title { font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-family: var(--font-mono); font-size: 10.5px; font-weight: 600;
+    padding: 2px 8px; border-radius: 999px; letter-spacing: 0.03em;
+    border: 1px solid transparent; white-space: nowrap;
+  }
+  .badge-eco { background: var(--eco-tint); color: var(--eco); border-color: rgba(52,211,153,0.22); }
+  .badge-cyan { background: var(--accent-tint); color: var(--accent); border-color: rgba(56,189,248,0.25); }
+  .badge-mod { background: var(--mod-tint); color: var(--mod); border-color: rgba(251,191,36,0.25); }
+  .badge-warn { background: var(--warn-tint); color: var(--warn); border-color: rgba(248,113,113,0.25); }
+  .badge-neutral { background: rgba(15,18,24,0.72); color: #E2E8F0; border-color: rgba(255,255,255,0.12); backdrop-filter: blur(8px); }
+  [data-theme="light"] .badge-neutral { background: #E2E8F0; color: #1E293B; border-color: rgba(15,23,42,0.1); }
+
+  /* Multi-Monitor Stage */
+  .stage-mat {
+    background: radial-gradient(circle at 1px 1px, rgba(148,163,184,0.1) 1px, transparent 0) 0 0 / 18px 18px, var(--bg-rail);
+    border: 1px solid var(--border-subtle); border-radius: var(--radius-frame); padding: 20px; margin-bottom: 16px;
+  }
+  .monitors-row { display: grid; grid-template-columns: 1.55fr 1fr; gap: 18px; align-items: end; }
+  .monitor-box { cursor: pointer; }
+  .monitor-meta { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 12px; color: var(--text-secondary); }
+  .monitor-screen {
+    position: relative; aspect-ratio: 16 / 9; border-radius: 11px; overflow: hidden;
+    border: 2px solid var(--border-subtle); background: #0B111A;
+    transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+  }
+  .monitor-box.selected .monitor-screen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-ring), 0 16px 36px rgba(0,0,0,0.42); }
+  .wp-layer { position: absolute; inset: 0; background-size: cover; background-position: center; transition: filter var(--t-mid) var(--ease); }
+  .wp-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .wp-dim-overlay { position: absolute; inset: 0; background: #000; pointer-events: none; }
+  .stage-toolbar { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+
+  .glass-widget {
+    position: absolute; color: #F8FAFC;
+    border: 1px solid rgba(255,255,255,0.12);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 10px 28px rgba(0,0,0,0.34);
+    z-index: 4;
+  }
+  .glass-widget.draggable { cursor: grab; }
+  .glass-widget.draggable:active { cursor: grabbing; }
+  .glass-widget.selected-widget { border-color: var(--accent) !important; box-shadow: 0 0 0 1px var(--accent), 0 12px 32px rgba(0,0,0,0.45) !important; }
+
+  .bento-2 { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }
+  .widget-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; border-bottom: 1px solid var(--border-subtle); }
+  .widget-row:last-child { border-bottom: none; }
+  .widget-row:hover { background: var(--bg-hover); }
+  .widget-row-name { font-weight: 500; font-size: 13px; }
+  .widget-row-meta { margin-left: auto; font-size: 11.5px; color: var(--text-secondary); }
+
+  .stat-mini-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+  .stat-mini { background: var(--bg-canvas); border: 1px solid var(--border-subtle); border-radius: 9px; padding: 11px; }
+  .stat-mini-label { font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
+  .stat-mini-val { font-size: 13px; font-weight: 600; }
+
+  /* Filters & Grid */
+  .toolbar-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .search-box { flex: 1; min-width: 180px; position: relative; }
+  .search-box input {
+    width: 100%; height: 32px; background: var(--bg-surface); border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-ctl); padding: 0 12px 0 32px; font-size: 12.5px; outline: none;
+  }
+  .search-box input:focus { border-color: var(--accent); }
+  .search-box svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
+
+  .chip-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; }
+  .chip {
+    height: 27px; padding: 0 11px; border-radius: 999px; font-size: 12px; font-weight: 500;
+    background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-secondary);
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: all var(--t-fast);
+  }
+  .chip:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .chip.active { background: var(--accent-tint); color: var(--accent); border-color: var(--accent-ring); }
+
+  .wp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 14px; }
+  .wp-card {
+    background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-card); overflow: hidden; cursor: pointer;
+    transition: transform var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+  }
+  .wp-card:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: var(--shadow-card); }
+  .wp-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-ring); }
+  .wp-thumb { position: relative; aspect-ratio: 16/9; overflow: hidden; background: #0C1018; }
+  [data-theme="light"] .wp-thumb .badge-eco { background: rgba(6, 78, 59, 0.88); color: #6EE7B7; border-color: rgba(52, 211, 153, 0.45); backdrop-filter: blur(8px); }
+  [data-theme="light"] .wp-thumb .badge-cyan { background: rgba(11, 25, 44, 0.88); color: #7DD3FC; border-color: rgba(56, 189, 248, 0.45); backdrop-filter: blur(8px); }
+  [data-theme="light"] .wp-thumb .badge-mod { background: rgba(69, 26, 3, 0.88); color: #FCD34D; border-color: rgba(251, 191, 36, 0.45); backdrop-filter: blur(8px); }
+  [data-theme="light"] .wp-thumb .badge-warn { background: rgba(69, 10, 10, 0.88); color: #FCA5A5; border-color: rgba(248, 113, 113, 0.45); backdrop-filter: blur(8px); }
+  .wp-badges-top { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; justify-content: space-between; align-items: center; gap: 6px; pointer-events: none; }
+  .wp-card-foot { padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .wp-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .wp-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+  /* Right Inspector */
+  .inspector {
+    width: 344px; min-width: 344px; background: var(--bg-rail); border-left: 1px solid var(--border-subtle);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .inspector.hidden { display: none; }
+  .inspector-head { padding: 14px 16px; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .inspector-body { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  .inspector-foot { padding: 12px 16px; border-top: 1px solid var(--border-subtle); display: flex; gap: 8px; }
+
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .field-label { font-size: 12.5px; font-weight: 500; color: var(--text-secondary); }
+  .field-val { font-size: 11.5px; color: var(--text-primary); }
+
+  input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; background: var(--bg-hover); border-radius: 99px; outline: none; cursor: pointer; }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+    background: var(--accent); border: 2px solid var(--bg-rail); box-shadow: 0 0 0 1px var(--accent-ring); cursor: pointer;
+  }
+
+  .switch {
+    position: relative; width: 36px; height: 20px; border-radius: 999px;
+    background: var(--bg-hover); border: 1px solid var(--border-strong);
+    cursor: pointer; transition: background var(--t-fast), border-color var(--t-fast); flex-shrink: 0;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+    border-radius: 50%; background: var(--text-secondary); transition: transform var(--t-fast) var(--ease), background var(--t-fast);
+  }
+  .switch.on { background: var(--accent); border-color: var(--accent); }
+  .switch.on::after { transform: translateX(16px); background: var(--on-accent); }
+
+  select.ctrl-select { height: 30px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-ctl); padding: 0 10px; font-size: 12px; outline: none; cursor: pointer; }
+
+  .widget-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(226px, 1fr)); gap: 14px; }
+  .widget-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-card); overflow: hidden; cursor: pointer; transition: all var(--t-fast) var(--ease); }
+  .widget-card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
+  .widget-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-ring); }
+  .widget-card-stage { position: relative; height: 122px; overflow: hidden; display: grid; place-items: center; background: linear-gradient(145deg, #0D1622, #101925 55%, #0B0F17); }
+  .widget-preview-box { position: relative; height: 168px; border-radius: 12px; overflow: hidden; border: 1px solid var(--border-subtle); display: grid; place-items: center; background-size: cover; background-position: center; }
+
+  .anchor-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; width: 126px; }
+  .anchor-dot { height: 28px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-surface); cursor: pointer; display: grid; place-items: center; }
+  .anchor-dot span { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); }
+  .anchor-dot.active { border-color: var(--accent); background: var(--accent-tint); }
+  .anchor-dot.active span { background: var(--accent); }
+
+  /* Performance */
+  .profile-cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+  .prof-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-card); padding: 14px; cursor: pointer; transition: all var(--t-fast) var(--ease); }
+  .prof-card:hover { border-color: var(--border-strong); background: var(--bg-surface-2); }
+  .prof-card.active { border-color: var(--accent); background: linear-gradient(180deg, rgba(56,189,248,0.08), var(--bg-surface)); box-shadow: 0 0 0 1px var(--accent-ring); }
+  .prof-spec { font-size: 11px; color: var(--text-secondary); margin-top: 8px; }
+
+  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+  .kpi-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-card); padding: 14px; }
+  .kpi-head { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-secondary); margin-bottom: 8px; }
+  .kpi-bottom { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; }
+  .kpi-val { font-size: 21px; font-weight: 600; letter-spacing: -0.02em; }
+
+  .data-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  .data-table th { text-align: left; font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted); letter-spacing: 0.05em; text-transform: uppercase; padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); }
+  .data-table td { padding: 10px; border-bottom: 1px solid var(--border-subtle); font-size: 12.5px; }
+  .data-table tr:last-child td { border-bottom: none; }
+
+  .layouts-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin-bottom: 18px; }
+  .layout-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-card); overflow: hidden; }
+  .layout-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-ring); }
+  .layout-preview { position: relative; aspect-ratio: 16/9; overflow: hidden; background: #0C1018; }
+  .layout-body { padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+
+  /* Settings */
+  .subtabs { display: flex; gap: 22px; border-bottom: 1px solid var(--border-subtle); margin-bottom: 18px; flex-wrap: wrap; }
+  .subtab {
+    background: none; border: none; padding: 8px 2px 10px; font-size: 13px; font-weight: 500;
+    color: var(--text-secondary); cursor: pointer; position: relative; display: inline-flex; align-items: center; gap: 7px;
+  }
+  .subtab:hover { color: var(--text-primary); }
+  .subtab.active { color: var(--text-primary); }
+  .subtab.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--accent); border-radius: 2px; }
+
+  .settings-group { display: flex; flex-direction: column; gap: 14px; max-width: 820px; }
+  .setting-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 11px 0; border-bottom: 1px solid var(--border-subtle);
+  }
+  .setting-row:last-child { border-bottom: none; padding-bottom: 2px; }
+  .setting-row:first-of-type { padding-top: 8px; }
+  .setting-title { font-size: 13px; font-weight: 500; }
+  .setting-meta { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+
+  .swatch-row { display: flex; gap: 10px; align-items: center; }
+  .swatch { width: 22px; height: 22px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; transition: transform var(--t-fast); }
+  .swatch:hover { transform: scale(1.1); }
+  .swatch.active { box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--text-primary); }
+
+  /* Update Banner */
+  .update-banner {
+    margin: 12px 0 4px; padding: 14px; border-radius: 10px;
+    background: var(--bg-canvas); border: 1px solid var(--accent-ring);
+  }
+  .update-list { list-style: none; margin: 10px 0 12px; display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text-secondary); }
+  .update-list li::before { content: "· "; color: var(--accent); font-weight: 700; }
+  .progress-bar { height: 4px; background: var(--bg-hover); border-radius: 99px; overflow: hidden; margin-top: 10px; }
+  .progress-fill { height: 100%; background: var(--accent); width: 0%; transition: width 120ms linear; }
+
+  /* Popovers & Modals */
+  .popover {
+    position: absolute; top: 44px; left: 50%; transform: translateX(-50%);
+    width: 372px; background: var(--bg-surface); border: 1px solid var(--border-strong);
+    border-radius: 12px; padding: 14px; box-shadow: 0 20px 50px rgba(0,0,0,0.55); z-index: 80; display: none;
+  }
+  .popover.open { display: block; animation: fadeIn var(--t-fast) var(--ease); }
+
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.64); backdrop-filter: blur(6px); display: none; place-items: center; z-index: 120; }
+  .modal-backdrop.open { display: grid; }
+  .modal { width: 440px; max-width: 92vw; background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: 14px; padding: 20px; box-shadow: 0 28px 70px rgba(0,0,0,0.65); }
+  .dropzone { border: 1.5px dashed var(--accent-ring); border-radius: 12px; padding: 26px 18px; text-align: center; background: var(--accent-tint); cursor: pointer; margin: 14px 0; }
+
+  /* Fluent Color Customization Modal */
+  .color-modal {
+    width: 448px; max-width: 92vw; max-height: 88vh; overflow: hidden;
+    display: flex; flex-direction: column;
+    background: var(--bg-surface); border: 1px solid var(--border-strong);
+    border-radius: 16px; padding: 20px; box-shadow: 0 28px 70px rgba(0,0,0,0.72), inset 0 1px 0 rgba(255,255,255,0.14);
+  }
+  .color-modal-scroll { overflow-y: auto; padding-right: 4px; flex: 1; min-height: 0; }
+  .color-modal-preview {
+    position: relative; aspect-ratio: 16/9; border-radius: 11px; overflow: hidden;
+    border: 1px solid var(--border-subtle); margin: 12px 0 14px; background: #090C12;
+  }
+  .fluent-slider-wrap { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+  .fluent-slider-head { display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 500; }
+  .fluent-range {
+    -webkit-appearance: none; appearance: none; width: 100%; height: 4px; border-radius: 99px;
+    background: linear-gradient(to right, var(--accent) 0%, var(--accent) var(--pct, 50%), rgba(148,163,184,0.28) var(--pct, 50%), rgba(148,163,184,0.28) 100%);
+    outline: none; cursor: pointer;
+  }
+  .fluent-range::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%;
+    background: radial-gradient(circle, var(--accent) 0%, var(--accent) 44%, #2B3342 48%, #2B3342 100%);
+    border: 1px solid rgba(255,255,255,0.22); box-shadow: 0 2px 8px rgba(0,0,0,0.5); cursor: pointer;
+    transition: transform 90ms var(--ease);
+  }
+  .fluent-range::-webkit-slider-thumb:hover { transform: scale(1.14); }
+
+  /* Desktop Edit Overlay */
+  .desktop-overlay { position: fixed; inset: 0; z-index: 150; display: none; background: #070B12; overflow: hidden; }
+  .desktop-overlay.open { display: block; }
+  .desktop-edit-pill {
+    position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 14px;
+    border-radius: 999px; background: rgba(15, 19, 27, 0.8); backdrop-filter: blur(22px);
+    border: 1px solid rgba(255,255,255,0.14); box-shadow: inset 0 1px 0 rgba(255,255,255,0.16), 0 14px 36px rgba(0,0,0,0.5);
+    z-index: 20; color: #F1F5F9;
+  }
+  .snap-grid-bg {
+    position: absolute; inset: 0; pointer-events: none; opacity: 0;
+    background-image: linear-gradient(to right, rgba(56,189,248,0.08) 1px, transparent 1px),
+                      linear-gradient(to bottom, rgba(56,189,248,0.08) 1px, transparent 1px);
+    background-size: 32px 32px; transition: opacity 150ms;
+  }
+  .snap-grid-bg.visible { opacity: 1; }
+
+  .win-taskbar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 46px;
+    background: rgba(12, 16, 22, 0.78); backdrop-filter: blur(24px);
+    border-top: 1px solid rgba(255,255,255,0.09);
+    display: flex; align-items: center; justify-content: space-between; padding: 0 16px; z-index: 25; color: #E2E8F0;
+  }
+  .tray-flyout {
+    position: absolute; right: 16px; bottom: 56px; width: 280px;
+    background: rgba(16, 20, 28, 0.9); backdrop-filter: blur(26px);
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 14px; padding: 14px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.16), 0 22px 60px rgba(0,0,0,0.6);
+    color: #F1F5F9; z-index: 30; display: none;
+  }
+  .tray-flyout.open { display: block; animation: fadeIn 140ms var(--ease); }
+
+  .toast {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(16px);
+    background: var(--bg-surface); border: 1px solid var(--accent-ring); color: var(--text-primary);
+    padding: 8px 15px; border-radius: 999px; font-size: 12.5px; font-weight: 500;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.45); opacity: 0; pointer-events: none; transition: all 160ms var(--ease); z-index: 200;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 1120px) {
+    .profile-cards, .kpi-row { grid-template-columns: repeat(2, 1fr); }
+    .monitors-row, .bento-2, .layouts-grid { grid-template-columns: 1fr; }
+    .inspector { width: 310px; min-width: 310px; }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- Clean 42px Native Titlebar (App Actions | Divider | Minimize, Maximize, Close) -->
+  <header class="titlebar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 3 21 8.5 12 14 3 8.5 12 3"/><polyline points="3 14.5 12 20 21 14.5"/></svg>
+      </div>
+      <span id="brandTitle">Studio</span>
+    </div>
+
+    <div class="telemetry-wrap">
+      <button class="telemetry-pill mono" id="telemetryBtn">
+        <span class="status-dot" id="hdrDot"></span>
+        <span id="hdrState">Running</span>
+        <span class="pill-sep">·</span>
+        <span class="pill-val" id="hdrRam">14.2 MB</span><span>RAM</span>
+        <span class="pill-sep">·</span>
+        <span class="pill-val" id="hdrCpu">0.1%</span><span>CPU</span>
+        <span class="pill-sep">·</span>
+        <span class="pill-val" id="hdrGpu">0.2%</span><span>GPU</span>
+      </button>
+
+      <div class="popover" id="telemetryPopover">
+        <div class="card-title" style="margin-bottom:10px">
+          <span>Engine Attribution</span>
+          <span class="badge badge-eco" id="popWakes">1.1 wakes/s</span>
+        </div>
+        <div id="popRows" style="display:flex;flex-direction:column;gap:7px;font-size:12px;margin-bottom:12px"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--border-subtle);padding-top:10px">
+          <span class="mono" style="font-size:11px;color:var(--text-muted)">Private Working Set</span>
+          <button class="btn btn-sm btn-outline-accent" onclick="trimMemory()">Trim Memory</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="title-right">
+      <button class="btn btn-sm" id="pauseBtn" onclick="toggleEnginePause()">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+        <span id="pauseBtnText">Pause</span>
+      </button>
+      <button class="btn btn-sm btn-outline-accent" onclick="openDesktopOverlay()">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>
+        Edit on Desktop
+      </button>
+      <button class="btn btn-sm btn-icon" id="themeToggleBtn" style="color:var(--text-primary)" title="Switch Dark / Light" onclick="toggleThemeQuick()"></button>
+
+      <div class="title-divider"></div>
+
+      <div class="win-caption-group">
+        <button class="win-ctl" title="Minimize" onclick="showToast('Minimized to taskbar')">
+          <svg width="11" height="11" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.3"><line x1="1.5" y1="6" x2="10.5" y2="6"/></svg>
+        </button>
+        <button class="win-ctl" id="maxBtn" title="Maximize" onclick="toggleMaximizeSim()">
+          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="1.5" width="9" height="9" rx="1"/></svg>
+        </button>
+        <button class="win-ctl close" title="Close (0 MB Studio)" onclick="showToast('Studio exited (0 MB RAM) · Engine active in tray')">
+          <svg width="11" height="11" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.3"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="app-body">
+    <!-- Left Navigation Rail -->
+    <aside class="sidebar">
+      <button class="nav-item active" data-view="stage" onclick="switchView('stage')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+        Stage
+      </button>
+      <button class="nav-item" data-view="wallpapers" onclick="switchView('wallpapers')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+        Wallpapers <span class="nav-count mono" id="navWpCount">9</span>
+      </button>
+      <button class="nav-item" data-view="widgets" onclick="switchView('widgets')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+        Widgets <span class="nav-count mono" id="navWidgetCount">4</span>
+      </button>
+      <button class="nav-item" data-view="layouts" onclick="switchView('layouts')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+        Layouts <span class="nav-count mono" id="navLayoutCount">4</span>
+      </button>
+      <button class="nav-item" data-view="performance" onclick="switchView('performance')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+        Performance
+      </button>
+      <button class="nav-item" data-view="settings" onclick="switchView('settings')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        Settings
+        <span class="update-dot" id="railUpdateDot" title="Update available"></span>
+      </button>
+
+      <div class="sidebar-spacer"></div>
+
+      <div class="profile-box">
+        <div class="profile-box-head">
+          <span>Profile</span>
+          <span class="mono" style="color:var(--eco)" id="railProfileTag">Balanced</span>
+        </div>
+        <div class="profile-seg" id="railProfileSeg">
+          <button data-p="ultra" onclick="setProfile('ultra')">Ultra</button>
+          <button data-p="balanced" class="active" onclick="setProfile('balanced')">Bal</button>
+          <button data-p="visual" onclick="setProfile('visual')">Vis</button>
+          <button data-p="custom" onclick="setProfile('custom')">Cust</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace + Contextual Inspector -->
+    <main class="main-view">
+      <div class="workspace-scroll">
+
+        <!-- 1. STAGE -->
+        <section class="view-section active" id="view-stage">
+          <div class="page-header">
+            <div style="display:flex;align-items:center;gap:10px">
+              <h1 class="page-title" id="stageLayoutName">Obsidian Focus</h1>
+              <button class="btn btn-sm" onclick="openSaveLayoutModal()">Save Layout</button>
+            </div>
+            <div class="segmented" id="monitorModeSeg">
+              <button class="active" onclick="setMonitorMode('independent', this)">Independent</button>
+              <button onclick="setMonitorMode('span', this)">Span All</button>
+              <button onclick="setMonitorMode('mirror', this)">Mirror</button>
+            </div>
+          </div>
+
+          <div class="stage-mat">
+            <div class="monitors-row">
+              <div class="monitor-box selected" id="monBox1" onclick="selectMonitor(1)">
+                <div class="monitor-meta">
+                  <span style="display:flex;align-items:center;gap:7px">
+                    <span class="status-dot" id="monDot1" style="background:var(--accent);box-shadow:0 0 6px var(--accent)"></span>
+                    <strong style="color:var(--text-primary)">Display 1</strong>
+                    <span class="badge badge-cyan">Primary</span>
+                  </span>
+                  <span class="mono">2560×1440 · 144Hz</span>
+                </div>
+                <div class="monitor-screen" id="stageScreen1">
+                  <div class="wp-layer" id="stageWp1"></div>
+                  <canvas class="wp-canvas" id="stageCanvas1"></canvas>
+                  <div class="wp-dim-overlay" id="stageDim1" style="opacity:0.15"></div>
+                  <div id="stageWidgets1" style="position:absolute;inset:0"></div>
+                </div>
+              </div>
+
+              <div class="monitor-box" id="monBox2" onclick="selectMonitor(2)">
+                <div class="monitor-meta">
+                  <span style="display:flex;align-items:center;gap:7px">
+                    <span class="status-dot" id="monDot2" style="background:var(--text-muted);box-shadow:none"></span>
+                    <strong style="color:var(--text-primary)">Display 2</strong>
+                  </span>
+                  <span class="mono">1920×1080 · 60Hz</span>
+                </div>
+                <div class="monitor-screen" id="stageScreen2">
+                  <div class="wp-layer" id="stageWp2"></div>
+                  <canvas class="wp-canvas" id="stageCanvas2"></canvas>
+                  <div class="wp-dim-overlay" id="stageDim2" style="opacity:0.1"></div>
+                  <div id="stageWidgets2" style="position:absolute;inset:0"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="stage-toolbar">
+              <button class="btn" onclick="switchView('wallpapers')">Change Wallpaper</button>
+              <button class="btn btn-primary" onclick="switchView('widgets')">+ Add Widget</button>
+              <button class="btn" onclick="syncGlassToWallpaper()">Sync Glass</button>
+              <button class="btn" onclick="openDesktopOverlay()">Edit on Desktop</button>
+            </div>
+          </div>
+
+          <div class="bento-2">
+            <div class="card">
+              <div class="card-title" style="margin-bottom:8px">
+                <span id="stageActiveWTitle">Display 1 Widgets</span>
+                <span class="mono" style="font-size:11.5px;color:var(--eco)" id="stageWidgetsRam">8.5 MB</span>
+              </div>
+              <div id="stageActiveWidgetsList"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">
+                <span>Smart Suspension</span>
+                <span class="badge badge-eco" id="stageSuspBadge">Armed</span>
+              </div>
+              <div class="stat-mini-grid">
+                <div class="stat-mini">
+                  <div class="stat-mini-label">Occlusion</div>
+                  <div class="stat-mini-val" id="stageOccVal">95% Grid</div>
+                </div>
+                <div class="stat-mini">
+                  <div class="stat-mini-label">Release</div>
+                  <div class="stat-mini-val mono">10s</div>
+                </div>
+                <div class="stat-mini">
+                  <div class="stat-mini-label">Hidden</div>
+                  <div class="stat-mini-val mono" style="color:var(--eco)">0 wakes/s</div>
+                </div>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;padding-top:11px;border-top:1px solid var(--border-subtle)">
+                <span class="mono" style="font-size:11px;color:var(--text-muted)">Fullscreen · Battery · Session Lock</span>
+                <button class="btn btn-sm btn-ghost" style="color:var(--accent)" onclick="switchView('performance')">Rules →</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. WALLPAPERS -->
+        <section class="view-section" id="view-wallpapers">
+          <div class="toolbar-row">
+            <div class="segmented" id="wpTabSeg">
+              <button class="active" onclick="setWpTab('all', this)">All</button>
+              <button onclick="setWpTab('favorites', this)">Favorites</button>
+              <button onclick="setWpTab('playlists', this)">Playlists</button>
+              <button onclick="setWpTab('collections', this)">Collections</button>
+            </div>
+            <div class="search-box">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="wpSearch" placeholder="Search..." oninput="renderWallpapers()" />
+            </div>
+            <button class="btn btn-primary" onclick="openImportModal()">+ Import</button>
+          </div>
+
+          <div class="chip-row">
+            <button class="chip active" data-wtype="all" onclick="setWpType('all', this)">All Types</button>
+            <button class="chip" data-wtype="STATIC" onclick="setWpType('STATIC', this)">Static</button>
+            <button class="chip" data-wtype="VIDEO" onclick="setWpType('VIDEO', this)">Video</button>
+            <button class="chip" data-wtype="SHADER" onclick="setWpType('SHADER', this)">Shader</button>
+            <button class="chip" data-wtype="AUDIO" onclick="setWpType('AUDIO', this)">Audio</button>
+            <button class="chip" data-wtype="WEB" onclick="setWpType('WEB', this)">Web</button>
+            <div style="flex:1"></div>
+            <button class="chip" id="zeroCostChip" onclick="toggleZeroCost()">
+              <span style="width:6px;height:6px;border-radius:50%;background:var(--eco)"></span> Zero-Cost
+            </button>
+            <select class="ctrl-select" id="wpSort" onchange="renderWallpapers()">
+              <option value="ram">Lowest RAM</option>
+              <option value="name">Name</option>
+              <option value="recent">Recent</option>
+            </select>
+          </div>
+
+          <div class="wp-grid" id="wpGrid"></div>
+        </section>
+
+        <!-- 3. WIDGETS -->
+        <section class="view-section" id="view-widgets">
+          <div class="toolbar-row" style="justify-content:space-between">
+            <div class="chip-row" style="margin:0" id="widgetCatChips">
+              <button class="chip active" onclick="setWidgetCat('all', this)">All</button>
+              <button class="chip" onclick="setWidgetCat('active', this)">Active</button>
+              <button class="chip" onclick="setWidgetCat('time', this)">Time</button>
+              <button class="chip" onclick="setWidgetCat('system', this)">System</button>
+              <button class="chip" onclick="setWidgetCat('media', this)">Media</button>
+              <button class="chip" onclick="setWidgetCat('productivity', this)">Productivity</button>
+              <button class="chip" onclick="setWidgetCat('weather', this)">Weather</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <button class="btn btn-sm" onclick="syncGlassToWallpaper()">Sync Glass</button>
+              <div style="display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-secondary)">
+                <span>Visible</span>
+                <div class="switch on" id="masterWidgetsSwitch" onclick="toggleMasterWidgets()"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="widget-gallery" id="widgetGallery" style="margin-top:14px"></div>
+        </section>
+
+        <!-- 4. LAYOUTS -->
+        <section class="view-section" id="view-layouts">
+          <div class="page-header">
+            <h1 class="page-title">Layouts</h1>
+            <div style="display:flex;gap:8px">
+              <button class="btn" onclick="simulateBatterySwitch()">Test Battery Switch</button>
+              <button class="btn btn-primary" onclick="openSaveLayoutModal()">+ Save Current</button>
+            </div>
+          </div>
+
+          <div class="layouts-grid" id="layoutsGrid"></div>
+
+          <div class="card">
+            <div class="card-title" style="margin-bottom:4px">
+              <span>Auto-Switch Rules</span>
+              <span class="badge badge-eco">Win32 Hooks · 0% CPU</span>
+            </div>
+            <div class="setting-row">
+              <div class="setting-title">On Battery → <span class="mono" style="color:var(--accent)">Battery Ultra-Eco</span></div>
+              <div class="switch on" onclick="this.classList.toggle('on')"></div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-title">Display 2 Docked → <span class="mono" style="color:var(--accent)">Obsidian Focus</span></div>
+              <div class="switch on" onclick="this.classList.toggle('on')"></div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-title">20:00 – 07:00 → <span class="mono" style="color:var(--accent)">Zero-Overhead Study</span></div>
+              <div class="switch" onclick="this.classList.toggle('on')"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. PERFORMANCE -->
+        <section class="view-section" id="view-performance">
+          <div class="page-header">
+            <h1 class="page-title">Performance</h1>
+            <span class="badge badge-eco">1000ms Sample</span>
+          </div>
+
+          <div class="profile-cards" id="perfProfileCards"></div>
+
+          <div class="kpi-row">
+            <div class="kpi-card">
+              <div class="kpi-head"><span>Private Working Set</span><span class="mono">60s</span></div>
+              <div class="kpi-bottom">
+                <div class="kpi-val mono" style="color:var(--eco)" id="kpiRam">14.2 MB</div>
+                <svg width="84" height="24" id="sparkRam"></svg>
+              </div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-head"><span>Engine CPU</span><span class="mono">60s</span></div>
+              <div class="kpi-bottom">
+                <div class="kpi-val mono" style="color:var(--eco)" id="kpiCpu">0.1%</div>
+                <svg width="84" height="24" id="sparkCpu"></svg>
+              </div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-head"><span>GPU 3D / Video</span><span class="mono">60s</span></div>
+              <div class="kpi-bottom">
+                <div class="kpi-val mono" style="color:var(--accent)" id="kpiGpu">0.2%</div>
+                <svg width="84" height="24" id="sparkGpu"></svg>
+              </div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-head"><span>Wakeups / s</span><span class="mono">60s</span></div>
+              <div class="kpi-bottom">
+                <div class="kpi-val mono" style="color:var(--eco)" id="kpiWakes">1.1 /s</div>
+                <svg width="84" height="24" id="sparkWakes"></svg>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:16px">
+            <div class="card-title">
+              <span>Component Attribution</span>
+              <button class="btn btn-sm btn-outline-accent" onclick="trimMemory()">Trim Working Set</button>
+            </div>
+            <table class="data-table">
+              <thead><tr><th>Component</th><th>Private RAM</th><th>CPU</th><th>State</th></tr></thead>
+              <tbody id="perfTableBody"></tbody>
+            </table>
+          </div>
+
+          <div class="bento-2">
+            <div class="card">
+              <div class="card-title" style="margin-bottom:4px">Suspension & Backend</div>
+              <div class="setting-row">
+                <div class="setting-title">Occlusion Mode</div>
+                <select class="ctrl-select" onchange="document.getElementById('stageOccVal').textContent=this.value">
+                  <option>95% Grid</option>
+                  <option>Maximized Window</option>
+                  <option>Fullscreen Only</option>
+                  <option>Manual</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div class="setting-title">Release Swapchain After 10s Occluded</div>
+                <div class="switch on" onclick="this.classList.toggle('on')"></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-title">Freeze on Battery</div>
+                <div class="switch on" onclick="this.classList.toggle('on')"></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-title">Graphics Backend</div>
+                <select class="ctrl-select" onchange="showToast('Backend: ' + this.value)">
+                  <option>D3D11 + DXVA Auto</option>
+                  <option>WARP Software (0% GPU)</option>
+                  <option>D3D11 Hardware</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title" style="margin-bottom:6px">
+                <span>Per-App Rules</span>
+                <button class="btn btn-sm" onclick="addAppRule()">+ Add</button>
+              </div>
+              <div id="appRulesList"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6. SETTINGS (Appearance, Monitors, System, Storage, Updates, About) -->
+        <section class="view-section" id="view-settings">
+          <div class="page-header">
+            <h1 class="page-title">Settings</h1>
+            <button class="btn btn-sm" onclick="resetDefaults()">Reset</button>
+          </div>
+
+          <div class="subtabs" id="settingsSubtabs">
+            <button class="subtab active" data-stab="appearance" onclick="switchSettingsTab('appearance', this)">Appearance</button>
+            <button class="subtab" data-stab="monitors" onclick="switchSettingsTab('monitors', this)">Monitors</button>
+            <button class="subtab" data-stab="system" onclick="switchSettingsTab('system', this)">System & Hotkeys</button>
+            <button class="subtab" data-stab="storage" onclick="switchSettingsTab('storage', this)">Storage</button>
+            <button class="subtab" data-stab="updates" onclick="switchSettingsTab('updates', this)">
+              Updates <span id="tabUpdateDot" style="width:6px;height:6px;border-radius:50%;background:var(--accent)"></span>
+            </button>
+            <button class="subtab" data-stab="about" onclick="switchSettingsTab('about', this)">About</button>
+          </div>
+
+          <div class="settings-group" id="settingsContent"></div>
+        </section>
+
+      </div>
+
+      <!-- Contextual Right Inspector -->
+      <aside class="inspector hidden" id="rightInspector"></aside>
+    </main>
+  </div>
+</div>
+
+<!-- IMPORT MODAL -->
+<div class="modal-backdrop" id="importModal" onclick="if(event.target===this)closeImportModal()">
+  <div class="modal">
+    <div class="card-title">
+      <span>Import Wallpaper</span>
+      <button class="win-ctl" onclick="closeImportModal()">✕</button>
+    </div>
+    <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:8px">PNG · JPG · WebP · GIF · MP4 · WebM · HLSL · .lwp</div>
+    <div class="dropzone" onclick="document.getElementById('localFileInput').click()">
+      <div style="font-weight:600;color:var(--accent)">Choose local file</div>
+      <input type="file" id="localFileInput" accept="image/*" style="display:none" onchange="handleLocalImport(event)" />
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button class="btn" onclick="importSampleWallpaper()">Add Sample Shader</button>
+      <button class="btn btn-primary" onclick="closeImportModal()">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- SAVE LAYOUT MODAL -->
+<div class="modal-backdrop" id="saveLayoutModal" onclick="if(event.target===this)closeSaveLayoutModal()">
+  <div class="modal">
+    <div class="card-title">
+      <span>Save Layout</span>
+      <button class="win-ctl" onclick="closeSaveLayoutModal()">✕</button>
+    </div>
+    <div class="field" style="margin:14px 0">
+      <label class="field-label">Name</label>
+      <input id="newLayoutNameInput" style="height:34px;background:var(--bg-input);border:1px solid var(--border-subtle);border-radius:8px;padding:0 10px;outline:none" placeholder="Midnight Focus" />
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button class="btn" onclick="closeSaveLayoutModal()">Cancel</button>
+      <button class="btn btn-primary" onclick="confirmSaveLayout()">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- FLUENT WALLPAPER COLOR & FIT CUSTOMIZATION MODAL -->
+<div class="modal-backdrop" id="colorModal" onclick="if(event.target===this)closeColorModal()">
+  <div class="color-modal">
+    <div class="card-title">
+      <span id="colorModalTitle" style="font-size:16px">Customize Wallpaper</span>
+      <button class="win-ctl" onclick="closeColorModal()">✕</button>
+    </div>
+    <div class="color-modal-preview">
+      <div id="colorModalWp" style="position:absolute;inset:0;background-size:cover;background-position:center"></div>
+      <div id="colorModalDim" style="position:absolute;inset:0;background:#000;opacity:0.15;pointer-events:none"></div>
+    </div>
+    <div class="color-modal-scroll">
+      <div id="colorModalSliders"></div>
+      <div class="field" style="margin:10px 0 12px">
+        <span class="field-label">Choose a Fit</span>
+        <select class="ctrl-select" id="colorFitSelect" style="width:100%;height:34px" onchange="setColorParam('fit', this.value)">
+          <option value="Fill">Uniform Fill</option>
+          <option value="Fit">Uniform Fit</option>
+          <option value="Stretch">Stretch</option>
+          <option value="Center">Center</option>
+        </select>
+      </div>
+      <div class="field-row" style="margin-bottom:10px">
+        <span class="field-label">Mute</span>
+        <div class="switch on" id="colorMuteSwitch" onclick="toggleColorMute()"></div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding-top:10px;border-top:1px solid var(--border-subtle)">
+      <button class="btn btn-icon" style="width:36px;height:32px" title="Reset Defaults" onclick="resetColorParams()">↺</button>
+      <div style="display:flex;gap:8px">
+        <button class="btn" onclick="applyWallpaper(state.selectedMonitor)">Apply</button>
+        <button class="btn btn-primary" style="min-width:86px" onclick="applyWallpaper(state.selectedMonitor);closeColorModal()">OK</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- FULL-SCREEN LIVE DESKTOP EDIT MODE -->
+<div class="desktop-overlay" id="desktopOverlay">
+  <div class="wp-layer" id="deskWpLayer"></div>
+  <canvas class="wp-canvas" id="deskCanvas"></canvas>
+  <div class="wp-dim-overlay" id="deskDimLayer" style="opacity:0.15"></div>
+  <div class="snap-grid-bg visible" id="deskSnapGrid"></div>
+
+  <div class="desktop-edit-pill">
+    <span class="status-dot" style="background:var(--accent);box-shadow:0 0 8px var(--accent)"></span>
+    <span style="font-size:12.5px;font-weight:600;margin-right:4px">Edit Mode</span>
+    <button class="btn btn-sm btn-outline-accent" id="deskSnapBtn" onclick="toggleDeskSnap()">Snap: 16px</button>
+    <button class="btn btn-sm" onclick="syncGlassToWallpaper();renderDesktopOverlayWidgets()">Sync Glass</button>
+    <button class="btn btn-sm" id="deskLockBtn" onclick="toggleDeskLockAll()">Lock All</button>
+    <button class="btn btn-sm btn-primary" onclick="closeDesktopOverlay()">Done</button>
+  </div>
+
+  <div id="deskWidgetsLayer" style="position:absolute;inset:0 0 46px 0"></div>
+
+  <div class="tray-flyout" id="trayFlyout">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.09)">
+      <span class="mono" style="font-size:11.5px;display:flex;align-items:center;gap:7px">
+        <span class="status-dot" id="trayDot"></span>
+        <span id="trayMetrics">14.2 MB · 0.1% CPU</span>
+      </span>
+    </div>
+    <div class="field-row" style="margin-bottom:10px">
+      <span style="font-size:12.5px">Wallpaper</span>
+      <button class="btn btn-sm" id="trayPauseBtn" onclick="toggleEnginePause()">Pause</button>
+    </div>
+    <div class="field-row" style="margin-bottom:12px">
+      <span style="font-size:12.5px">Widgets</span>
+      <div class="switch on" id="trayWidgetsSwitch" onclick="toggleMasterWidgets()"></div>
+    </div>
+    <div class="profile-seg" style="grid-template-columns:repeat(3,1fr);margin-bottom:12px" id="trayProfileSeg">
+      <button onclick="setProfile('ultra')">Ultra</button>
+      <button class="active" onclick="setProfile('balanced')">Bal</button>
+      <button onclick="setProfile('visual')">Vis</button>
+    </div>
+    <button class="btn btn-primary" style="width:100%" onclick="closeDesktopOverlay()">Open Studio</button>
+  </div>
+
+  <div class="win-taskbar">
+    <div class="mono" style="font-size:11.5px;color:#94A3B8">18°C</div>
+    <div style="display:flex;gap:14px;align-items:center">
+      <span style="width:18px;height:18px;border-radius:4px;background:rgba(56,189,248,0.22);border:1px solid rgba(56,189,248,0.45)"></span>
+      <span style="width:18px;height:18px;border-radius:4px;background:rgba(255,255,255,0.1)"></span>
+      <span style="width:18px;height:18px;border-radius:4px;background:var(--accent);cursor:pointer" title="Return to Studio" onclick="closeDesktopOverlay()"></span>
+    </div>
+    <div style="display:flex;align-items:center;gap:12px">
+      <button class="btn btn-sm btn-outline-accent" onclick="toggleTrayFlyout()">▲ Tray</button>
+      <div class="mono" style="font-size:11.5px" id="taskbarClock">19:43</div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const APP_NAME = 'Studio'; // Final product name TBD
+const GITHUB_REPO = 'github.com/owner/wallpaper-studio';
+
+const state = {
+  view: 'stage',
+  settingsTab: 'appearance',
+  theme: 'dark',
+  maximized: true,
+  accent: '#38BDF8',
+  profile: 'balanced',
+  enginePaused: false,
+  masterWidgets: true,
+  selectedMonitor: 1,
+  monitorMode: 'independent',
+  activeLayoutId: 'obsidian-focus',
+  wpTab: 'all',
+  wpType: 'all',
+  zeroCostOnly: false,
+  selectedWpId: 'nordic-fjord',
+  widgetCat: 'all',
+  selectedWidgetId: 'vitals',
+  widgetInspectorTab: 'style',
+  deskSnap: true,
+  deskLockAll: false,
+  trimmedBonus: 0,
+  trackIndex: 0,
+  pomodoroSec: 25 * 60,
+  pomodoroRunning: false,
+  // GitHub Releases Updater state
+  version: 'v0.1.0',
+  updateChannel: 'stable',
+  updateStatus: 'available', // 'idle' | 'checking' | 'available' | 'downloading' | 'up-to-date'
+  updateProgress: 0,
+  autoCheckUpdates: true,
+  includePreReleases: false,
+  latestRelease: {
+    tag: 'v0.2.0',
+    date: 'Dec 22, 2026',
+    size: '4.8 MB',
+    sha256: 'e3b0c442…98fc1c14',
+    notes: [
+      'Win11 24H2 WorkerW stability fix',
+      '18% lower DXVA decoder Private Working Set',
+      'Direct2D 16px snap alignment guides'
+    ]
+  },
+  monitors: {
+    1: { wpId: 'nordic-fjord', dim: 15, blur: 0, speed: 1.0, fps: 30, fit: 'Fill', sat: 100, hue: 0, bri: 100, con: 100, gam: 100, mute: true, autoPause: true },
+    2: { wpId: 'coastal-twilight', dim: 10, blur: 0, speed: 1.0, fps: 30, fit: 'Fill', sat: 100, hue: 0, bri: 100, con: 100, gam: 100, mute: true, autoPause: true }
+  },
+  tracks: [
+    { title: 'Fjord Drift', artist: 'Kiasmos' },
+    { title: 'Weightless', artist: 'Marconi Union' },
+    { title: 'Obsidian Horizon', artist: 'Nils Frahm' }
+  ],
+  wallpapers: [
+    { id: 'nordic-fjord', name: 'Nordic Fjord Mist', type: 'VIDEO', codec: 'H.264 DXVA', res: '3840×2160', fps: 30, ram: 14.2, cpu: 0.1, gpu: 0.3, fav: true, img: 'assets/wallpaper_fjord.png', accent: '#38BDF8', anim: 'mist' },
+    { id: 'topo-lines', name: 'Topo Contour Lines', type: 'SHADER', codec: 'HLSL Compute', res: '3840×2160', fps: 60, ram: 24.5, cpu: 0.2, gpu: 1.8, fav: true, grad: 'radial-gradient(circle at 28% 32%,rgba(52,211,153,0.34),transparent 54%),repeating-radial-gradient(circle at 60% 58%,rgba(52,211,153,0.22) 0 1px,transparent 1px 14px),linear-gradient(155deg,#071314,#0C1A1F 60%,#070B10)', accent: '#34D399', anim: 'topo' },
+    { id: 'alpine-fog', name: 'Alpine Pine Fog', type: 'STATIC', codec: 'OS WIC', res: '5120×2880', fps: 0, ram: 0.0, cpu: 0.0, gpu: 0.0, fav: false, grad: 'radial-gradient(ellipse at 50% 24%,rgba(125,211,252,0.28),transparent 62%),linear-gradient(180deg,#12202E 0%,#1E3245 48%,#091017 49%,#070B10 100%)', accent: '#38BDF8', anim: 'none' },
+    { id: 'obsidian-wave', name: 'Obsidian Silk Wave', type: 'SHADER', codec: 'HLSL Pixel', res: '3840×2160', fps: 60, ram: 21.0, cpu: 0.2, gpu: 1.4, fav: false, grad: 'radial-gradient(ellipse at 32% 62%,rgba(56,189,248,0.40),transparent 52%),radial-gradient(ellipse at 74% 36%,rgba(96,165,250,0.34),transparent 54%),linear-gradient(135deg,#090D16,#132238 55%,#070A10)', accent: '#60A5FA', anim: 'wave' },
+    { id: 'coastal-twilight', name: 'Coastal Twilight', type: 'STATIC', codec: 'OS WIC', res: '3840×2160', fps: 0, ram: 0.0, cpu: 0.0, gpu: 0.0, fav: true, grad: 'radial-gradient(circle at 72% 48%,rgba(251,191,36,0.28),transparent 42%),linear-gradient(180deg,#0E1828 0%,#223954 50%,#0B121D 52%,#070A10 100%)', accent: '#38BDF8', anim: 'none' },
+    { id: 'solar-eclipse', name: 'Monochrome Eclipse', type: 'AUDIO', codec: 'WASAPI + HLSL', res: '3840×2160', fps: 60, ram: 16.4, cpu: 0.3, gpu: 1.1, fav: true, grad: 'radial-gradient(circle at 50% 50%,#05070B 0 21%,rgba(226,232,240,0.92) 22.5%,rgba(56,189,248,0.45) 28%,rgba(14,26,42,0.2) 48%,#06080D 72%)', accent: '#E2E8F0', anim: 'eclipse' },
+    { id: 'shibuya-rain', name: 'Rainy Window Dusk', type: 'VIDEO', codec: 'HEVC DXVA', res: '3840×2160', fps: 30, ram: 18.0, cpu: 0.1, gpu: 0.4, fav: false, grad: 'radial-gradient(circle at 26% 70%,rgba(251,191,36,0.38),transparent 36%),radial-gradient(circle at 74% 38%,rgba(56,189,248,0.32),transparent 40%),linear-gradient(160deg,#0D1320,#1B273A 52%,#0A0D14)', accent: '#FBBF24', anim: 'rain' },
+    { id: 'minimal-grid', name: 'Minimal Grid Pulse', type: 'SHADER', codec: 'HLSL Grid', res: '2560×1440', fps: 60, ram: 19.2, cpu: 0.1, gpu: 0.9, fav: false, grad: 'linear-gradient(rgba(56,189,248,0.18) 1px,transparent 1px) 0 0/22px 22px,linear-gradient(90deg,rgba(56,189,248,0.18) 1px,transparent 1px) 0 0/22px 22px,radial-gradient(circle at 50% 55%,rgba(56,189,248,0.28),#080C12 68%)', accent: '#38BDF8', anim: 'grid' },
+    { id: 'interactive-web', name: 'WebGL Fluid Sandbox', type: 'WEB', codec: 'WebView2 Helper', res: '2560×1440', fps: 60, ram: 68.0, cpu: 1.4, gpu: 4.2, fav: false, grad: 'radial-gradient(circle at 30% 42%,rgba(45,212,191,0.52),transparent 48%),radial-gradient(circle at 72% 64%,rgba(56,189,248,0.35),transparent 50%),linear-gradient(145deg,#081519,#0B0D10)', accent: '#2DD4BF', anim: 'wave' }
+  ],
+  widgets: [
+    { id: 'clock', name: 'Digital Clock', cat: 'time', ram: 1.2, wake: 0.02, wakeLabel: '1/min', active: true, visible: true, locked: false, monitor: 1, x: 4, y: 8, material: 'Acrylic', opacity: 56, blur: 18, radius: 16, specular: 16, scale: 100, clickThrough: false, showSeconds: false, h24: true },
+    { id: 'weather', name: 'Weather Glass', cat: 'weather', ram: 2.1, wake: 0.01, wakeLabel: '30m', active: true, visible: true, locked: false, monitor: 1, x: 70, y: 8, material: 'Acrylic', opacity: 56, blur: 18, radius: 16, specular: 16, scale: 100, clickThrough: false },
+    { id: 'media', name: 'Now Playing', cat: 'media', ram: 2.8, wake: 0.05, wakeLabel: 'SMTC', active: true, visible: true, locked: false, monitor: 1, x: 4, y: 74, material: 'Acrylic', opacity: 58, blur: 20, radius: 16, specular: 16, scale: 100, clickThrough: false },
+    { id: 'vitals', name: 'System Vitals', cat: 'system', ram: 2.4, wake: 1.0, wakeLabel: '1s', active: true, visible: true, locked: false, monitor: 1, x: 38, y: 72, material: 'Acrylic', opacity: 58, blur: 20, radius: 18, specular: 16, scale: 100, clickThrough: false },
+    { id: 'calendar', name: 'Calendar', cat: 'time', ram: 1.6, wake: 0.01, wakeLabel: 'Event', active: true, visible: true, locked: false, monitor: 2, x: 52, y: 10, material: 'Acrylic', opacity: 55, blur: 16, radius: 14, specular: 15, scale: 100, clickThrough: false },
+    { id: 'network', name: 'Network Speed', cat: 'system', ram: 1.8, wake: 1.0, wakeLabel: '1s', active: false, visible: true, locked: false, monitor: 1, x: 35, y: 74, material: 'Acrylic', opacity: 56, blur: 18, radius: 14, specular: 15, scale: 100, clickThrough: false },
+    { id: 'pomodoro', name: 'Pomodoro', cat: 'productivity', ram: 1.4, wake: 0.1, wakeLabel: 'Active', active: false, visible: true, locked: false, monitor: 1, x: 40, y: 10, material: 'Acrylic', opacity: 58, blur: 18, radius: 18, specular: 16, scale: 100, clickThrough: false },
+    { id: 'notes', name: 'Quick Notes', cat: 'productivity', ram: 1.9, wake: 0.0, wakeLabel: 'Event', active: false, visible: true, locked: false, monitor: 1, x: 4, y: 40, material: 'Mica', opacity: 64, blur: 16, radius: 14, specular: 14, scale: 100, clickThrough: false }
+  ],
+  layouts: [
+    { id: 'obsidian-focus', name: 'Obsidian Focus', monitors: '2 Monitors', profile: 'balanced', wp1: 'nordic-fjord', wp2: 'coastal-twilight', activeWidgets: ['clock','weather','media','vitals','calendar'] },
+    { id: 'zero-study', name: 'Zero-Overhead Study', monitors: '1 Monitor', profile: 'ultra', wp1: 'alpine-fog', wp2: 'alpine-fog', activeWidgets: ['clock'] },
+    { id: 'creator-hud', name: 'Creator Telemetry', monitors: '2 Monitors', profile: 'visual', wp1: 'topo-lines', wp2: 'obsidian-wave', activeWidgets: ['clock','vitals','network','pomodoro','notes'] },
+    { id: 'battery-eco', name: 'Battery Ultra-Eco', monitors: 'Battery Auto', profile: 'ultra', wp1: 'coastal-twilight', wp2: 'coastal-twilight', activeWidgets: ['clock'] }
+  ],
+  appRules: [
+    { exe: 'cyberpunk2077.exe', action: 'Pause & Release', trigger: 'Fullscreen' },
+    { exe: 'premiere.exe', action: 'Pause', trigger: 'Focus' },
+    { exe: 'blender.exe', action: 'Pause & Release', trigger: 'Always' }
+  ],
+  spark: {
+    ram: [14.6,14.5,14.3,14.2,14.4,14.2,14.1,14.2,14.2,14.1],
+    cpu: [0.2,0.1,0.1,0.2,0.1,0.1,0.1,0.0,0.1,0.1],
+    gpu: [0.3,0.2,0.2,0.3,0.2,0.2,0.1,0.2,0.2,0.2],
+    wakes: [1.1,1.1,1.2,1.1,1.1,1.0,1.1,1.1,1.1,1.1]
+  }
+};
+
+function renderThemeIcon() {
+  const btn = document.getElementById('themeToggleBtn');
+  btn.innerHTML = state.theme === 'dark'
+    ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`
+    : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+}
+
+function toggleMaximizeSim() {
+  state.maximized = !state.maximized;
+  document.getElementById('maxBtn').innerHTML = state.maximized
+    ? `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="1.5" width="9" height="9" rx="1"/></svg>`
+    : `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="3" width="7.5" height="7.5" rx="1"/><path d="M3.5 3V1.5h7V8.5H9"/></svg>`;
+  showToast(state.maximized ? 'Window maximized' : 'Window restored');
+}
+
+function updateUpdateDots() {
+  const has = state.updateStatus === 'available';
+  document.getElementById('railUpdateDot').style.display = has ? 'inline-block' : 'none';
+  const td = document.getElementById('tabUpdateDot');
+  if (td) td.style.display = has ? 'inline-block' : 'none';
+}
+
+// ==================== METRICS ====================
+function calcMetrics() {
+  const coreRam = 3.1;
+  const wp1 = state.wallpapers.find(w => w.id === state.monitors[1].wpId);
+  const wp2 = state.wallpapers.find(w => w.id === state.monitors[2].wpId);
+  const activeWs = state.masterWidgets ? state.widgets.filter(w => w.active && w.visible) : [];
+  const mul = state.profile === 'ultra' ? 0.55 : state.profile === 'visual' ? 1.15 : 1.0;
+
+  let wpRam = state.enginePaused ? 0 : (wp1 ? wp1.ram : 0) + (state.monitorMode === 'independent' && wp2 ? wp2.ram * 0.7 : 0);
+  if (state.profile === 'ultra') wpRam = Math.min(wpRam, wp1.type === 'STATIC' ? 0 : 4.2);
+
+  const widgetsRam = activeWs.reduce((a, w) => a + (state.profile === 'ultra' ? w.ram * 0.55 : w.ram), 0);
+  const ram = Math.max(2.0, coreRam + wpRam + widgetsRam - state.trimmedBonus);
+  const cpu = state.enginePaused ? 0.0 : ((wp1 ? wp1.cpu : 0) + activeWs.length * 0.02) * mul;
+  const gpu = state.enginePaused || state.profile === 'ultra' ? 0.0 : (wp1 ? wp1.gpu : 0) * mul;
+  const wakes = state.enginePaused ? 0.0 : activeWs.reduce((a, w) => a + (w.id === 'clock' && w.showSeconds ? 1.0 : w.wake), 0);
+
+  return { coreRam, wpRam, widgetsRam, ram, cpu, gpu, wakes, wp1, activeWs };
+}
+
+function updateTelemetryUI() {
+  const m = calcMetrics();
+  document.getElementById('hdrRam').textContent = m.ram.toFixed(1) + ' MB';
+  document.getElementById('hdrCpu').textContent = m.cpu.toFixed(1) + '%';
+  document.getElementById('hdrGpu').textContent = m.gpu.toFixed(1) + '%';
+  document.getElementById('hdrState').textContent = state.enginePaused ? 'Paused' : 'Running';
+  document.getElementById('hdrDot').className = 'status-dot' + (state.enginePaused ? ' paused' : '');
+  document.getElementById('trayDot').className = 'status-dot' + (state.enginePaused ? ' paused' : '');
+  document.getElementById('trayMetrics').textContent = `${m.ram.toFixed(1)} MB · ${m.cpu.toFixed(1)}% CPU`;
+  document.getElementById('popWakes').textContent = `${m.wakes.toFixed(1)} wakes/s`;
+  document.getElementById('pauseBtnText').textContent = state.enginePaused ? 'Resume' : 'Pause';
+  document.getElementById('trayPauseBtn').textContent = state.enginePaused ? 'Resume' : 'Pause';
+
+  document.getElementById('kpiRam').textContent = m.ram.toFixed(1) + ' MB';
+  document.getElementById('kpiCpu').textContent = m.cpu.toFixed(1) + '%';
+  document.getElementById('kpiGpu').textContent = m.gpu.toFixed(1) + '%';
+  document.getElementById('kpiWakes').textContent = m.wakes.toFixed(1) + ' /s';
+
+  document.getElementById('navWpCount').textContent = state.wallpapers.length;
+  document.getElementById('navWidgetCount').textContent = state.widgets.filter(w => w.active).length;
+  document.getElementById('navLayoutCount').textContent = state.layouts.length;
+
+  const rows = [
+    { name: 'Engine Core', ram: m.coreRam, cpu: 0.0, state: 'Active', cls: 'badge-eco' },
+    { name: `Display 1 · ${m.wp1.name}`, ram: m.wpRam, cpu: state.enginePaused ? 0 : m.wp1.cpu, state: state.enginePaused ? 'Suspended' : (state.profile === 'ultra' ? 'WARP / Eco' : (m.wp1.type === 'STATIC' ? 'Static OS' : m.wp1.codec)), cls: state.enginePaused ? 'badge-mod' : 'badge-eco' },
+    ...m.activeWs.map(w => ({
+      name: w.name, ram: state.profile === 'ultra' ? w.ram * 0.55 : w.ram, cpu: w.wake >= 1 ? 0.05 : 0.0,
+      state: state.profile === 'ultra' ? 'Solid 0% GPU' : (w.id === 'clock' && w.showSeconds ? '1 Hz' : w.wakeLabel), cls: 'badge-cyan'
+    })),
+    { name: 'WebView2 Helper', ram: m.wp1.type === 'WEB' && !state.enginePaused ? 68.0 : 0.0, cpu: 0.0, state: m.wp1.type === 'WEB' && !state.enginePaused ? 'Isolated' : 'Unloaded', cls: m.wp1.type === 'WEB' ? 'badge-warn' : 'badge-neutral' }
+  ];
+
+  document.getElementById('popRows').innerHTML = rows.map(r => `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.name}</span>
+      <span class="mono" style="color:var(--text-secondary);flex-shrink:0">${r.ram.toFixed(1)} MB</span>
+    </div>`).join('');
+
+  document.getElementById('perfTableBody').innerHTML = rows.map(r => `
+    <tr>
+      <td style="font-weight:500">${r.name}</td>
+      <td class="mono">${r.ram.toFixed(1)} MB</td>
+      <td class="mono">${r.cpu.toFixed(1)}%</td>
+      <td><span class="badge ${r.cls}">${r.state}</span></td>
+    </tr>`).join('');
+
+  renderSparklines();
+}
+
+function renderSparklines() {
+  drawSpark('sparkRam', state.spark.ram, 'var(--eco)');
+  drawSpark('sparkCpu', state.spark.cpu, 'var(--eco)');
+  drawSpark('sparkGpu', state.spark.gpu, 'var(--accent)');
+  drawSpark('sparkWakes', state.spark.wakes, 'var(--eco)');
+}
+
+function drawSpark(id, arr, color) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const max = Math.max(...arr, 1), min = Math.min(...arr, 0);
+  const pts = arr.map((v, i) => `${((i / (arr.length - 1)) * 82 + 1).toFixed(1)},${(21 - ((v - min) / (max - min || 1)) * 16).toFixed(1)}`).join(' ');
+  el.innerHTML = `<polyline fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="${pts}" />`;
+}
+
+// ==================== NAVIGATION ====================
+function switchView(view) {
+  state.view = view;
+  const scroller = document.querySelector('.workspace-scroll');
+  if (scroller) scroller.scrollTop = 0;
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  document.querySelectorAll('.view-section').forEach(s => s.classList.toggle('active', s.id === 'view-' + view));
+
+  const insp = document.getElementById('rightInspector');
+  if (view === 'wallpapers') { insp.classList.remove('hidden'); renderWpInspector(); }
+  else if (view === 'widgets') { insp.classList.remove('hidden'); renderWidgetInspector(); }
+  else { insp.classList.add('hidden'); }
+
+  if (view === 'stage') renderStage();
+  if (view === 'wallpapers') renderWallpapers();
+  if (view === 'widgets') renderWidgetGallery();
+  if (view === 'layouts') renderLayouts();
+  if (view === 'performance') renderPerformance();
+  if (view === 'settings') renderSettings();
+}
+
+// ==================== WALLPAPER ENGINE PREVIEW ====================
+function applyWpBackdrop(el, wp) {
+  if (!el || !wp) return;
+  el.style.backgroundImage = wp.img ? `url('${wp.img}')` : (wp.grad || 'linear-gradient(145deg,#0B0E14,#131D29 55%,#090C11)');
+}
+
+let animTime = 0;
+function tickWallpapers() {
+  if (!state.enginePaused && state.profile !== 'ultra') {
+    animTime += 0.016 * state.monitors[1].speed;
+    drawProceduralCanvas('stageCanvas1', state.wallpapers.find(w => w.id === state.monitors[1].wpId));
+    drawProceduralCanvas('stageCanvas2', state.wallpapers.find(w => w.id === state.monitors[2].wpId));
+    if (document.getElementById('desktopOverlay').classList.contains('open')) {
+      drawProceduralCanvas('deskCanvas', state.wallpapers.find(w => w.id === state.monitors[1].wpId));
+    }
+  }
+  requestAnimationFrame(tickWallpapers);
+}
+
+function drawProceduralCanvas(canvasId, wp) {
+  const c = document.getElementById(canvasId);
+  if (!c || !wp) return;
+  const rect = c.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return;
+  if (c.width !== Math.floor(rect.width) || c.height !== Math.floor(rect.height)) {
+    c.width = Math.floor(rect.width); c.height = Math.floor(rect.height);
+  }
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+  if (wp.anim === 'none') return;
+
+  if (wp.anim === 'mist') {
+    const g = ctx.createRadialGradient(c.width * (0.45 + Math.sin(animTime * 0.3) * 0.12), c.height * 0.56, 10, c.width * 0.5, c.height * 0.56, c.width * 0.55);
+    g.addColorStop(0, 'rgba(125,211,252,0.10)'); g.addColorStop(1, 'rgba(11,13,16,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, c.width, c.height);
+  } else if (wp.anim === 'topo') {
+    ctx.strokeStyle = 'rgba(52,211,153,0.22)'; ctx.lineWidth = 1;
+    for (let i = 0; i < 12; i++) {
+      ctx.beginPath();
+      for (let x = 0; x <= c.width; x += 14) {
+        const y = (c.height / 12) * i + Math.sin(x * 0.012 + animTime * 0.8 + i * 0.5) * 18 + Math.cos(x * 0.02 - i) * 8;
+        x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  } else if (wp.anim === 'wave') {
+    for (let j = 0; j < 4; j++) {
+      ctx.beginPath(); ctx.strokeStyle = `rgba(56,189,248,${0.12 + j * 0.06})`; ctx.lineWidth = 2;
+      for (let x = 0; x <= c.width; x += 10) {
+        const y = c.height * 0.52 + Math.sin(x * 0.01 + animTime * (0.7 + j * 0.15) + j) * (24 + j * 8);
+        x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  } else if (wp.anim === 'eclipse') {
+    const cx = c.width / 2, cy = c.height / 2, r = Math.min(c.width, c.height) * 0.22, pulse = r + Math.sin(animTime * 2.4) * 5;
+    const g = ctx.createRadialGradient(cx, cy, r * 0.88, cx, cy, pulse * 1.9);
+    g.addColorStop(0, 'rgba(226,232,240,0.45)'); g.addColorStop(0.4, 'rgba(56,189,248,0.16)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, pulse * 1.9, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#07090D'; ctx.beginPath(); ctx.arc(cx, cy, r * 0.92, 0, Math.PI * 2); ctx.fill();
+  } else if (wp.anim === 'grid') {
+    ctx.strokeStyle = 'rgba(56,189,248,0.18)'; ctx.lineWidth = 1;
+    const offset = (animTime * 28) % 36;
+    for (let x = offset; x < c.width; x += 36) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, c.height); ctx.stroke(); }
+    for (let y = offset; y < c.height; y += 36) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(c.width, y); ctx.stroke(); }
+  } else if (wp.anim === 'rain') {
+    ctx.strokeStyle = 'rgba(148,163,184,0.22)'; ctx.lineWidth = 1;
+    for (let i = 0; i < 36; i++) {
+      const rx = (i * 73) % c.width, ry = (i * 41 + animTime * 190) % c.height;
+      ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(rx - 2, ry + 14); ctx.stroke();
+    }
+  }
+}
+
+// ==================== WIDGETS ====================
+function getWidgetStyleStr(w, compact) {
+  const isSolid = state.profile === 'ultra' || w.material === 'Solid';
+  const alpha = isSolid ? 0.94 : (w.opacity / 100);
+  const blur = isSolid ? 0 : (w.material === 'Mica' ? Math.round(w.blur * 0.65) : w.material === 'Clear' ? Math.round(w.blur * 0.4) : w.blur);
+  const bg = w.material === 'Clear' ? `rgba(18,22,30,${Math.max(0.18, alpha * 0.55)})` : `rgba(16,20,28,${alpha})`;
+  const pad = compact ? '7px 10px' : '12px 16px';
+  const rad = compact ? Math.max(8, Math.round(w.radius * 0.65)) : w.radius;
+  const spec = (w.specular / 100).toFixed(2);
+  return `background:${bg};backdrop-filter:blur(${blur}px);-webkit-backdrop-filter:blur(${blur}px);border-radius:${rad}px;padding:${pad};border-top-color:rgba(255,255,255,${spec});transform:scale(${w.scale / 100});transform-origin:top left;`;
+}
+
+function getNowTimeStr(showSeconds, h24) {
+  const d = new Date();
+  let h = d.getHours();
+  if (!h24) h = h % 12 || 12;
+  const mm = String(d.getMinutes()).padStart(2, '0'), ss = String(d.getSeconds()).padStart(2, '0');
+  return showSeconds ? `${String(h).padStart(2,'0')}:${mm}:${ss}` : `${String(h).padStart(2,'0')}:${mm}`;
+}
+
+function renderWidgetInner(w, compact = false) {
+  const tr = state.tracks[state.trackIndex];
+  if (w.id === 'clock') return `<div class="mono" style="font-size:${compact ? '22px' : '42px'};font-weight:300;letter-spacing:-0.03em;line-height:1">${getNowTimeStr(w.showSeconds, w.h24)}</div><div style="font-size:${compact ? '9.5px' : '11.5px'};color:#94A3B8;margin-top:4px;letter-spacing:0.06em">TUE · DEC 22</div>`;
+  if (w.id === 'weather') return `<div style="display:flex;align-items:center;gap:8px"><div style="font-size:${compact ? '15px' : '22px'};font-weight:600">18°C</div><div style="font-size:${compact ? '9.5px' : '11.5px'};color:#94A3B8;line-height:1.25">Clear<br/>Oslo · 42%</div></div>`;
+  if (w.id === 'media') return `<div style="display:flex;align-items:center;gap:10px;min-width:${compact ? '128px' : '224px'}"><div style="width:${compact ? 24 : 34}px;height:${compact ? 24 : 34}px;border-radius:7px;background:linear-gradient(135deg,var(--accent),#1E293B);flex-shrink:0"></div><div style="min-width:0;flex:1"><div style="font-size:${compact ? '10.5px' : '12.5px'};font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${tr.title}</div><div style="font-size:${compact ? '9px' : '11px'};color:#94A3B8">${tr.artist}</div><div style="height:2px;background:rgba(255,255,255,0.12);border-radius:9px;margin-top:4px"><div style="width:54%;height:100%;background:var(--accent);border-radius:9px"></div></div></div>${compact ? '' : `<button class="win-ctl" style="color:#F1F5F9" onclick="event.stopPropagation();nextTrack()">⏭</button>`}</div>`;
+  if (w.id === 'vitals') {
+    const m = calcMetrics();
+    return `<div style="min-width:${compact ? '118px' : '200px'}"><div style="display:flex;justify-content:space-between;font-size:${compact ? '9.5px' : '11px'};margin-bottom:4px"><span style="color:#94A3B8">CPU</span><span class="mono" style="color:var(--accent)">12%</span></div><div style="height:3px;background:rgba(255,255,255,0.12);border-radius:9px;margin-bottom:6px"><div style="width:24%;height:100%;background:var(--accent);border-radius:9px"></div></div><div style="display:flex;justify-content:space-between;font-size:${compact ? '9.5px' : '11px'};margin-bottom:4px"><span style="color:#94A3B8">RAM · ENG</span><span class="mono" style="color:var(--eco)">38% · ${m.ram.toFixed(1)}M</span></div><div style="height:3px;background:rgba(255,255,255,0.12);border-radius:9px"><div style="width:38%;height:100%;background:var(--eco);border-radius:9px"></div></div></div>`;
+  }
+  if (w.id === 'calendar') return `<div class="mono" style="font-size:${compact ? '9.5px' : '11px'};color:var(--accent)">DEC 22</div><div style="font-size:${compact ? '10.5px' : '12.5px'};font-weight:500;margin-top:2px">20:00 · Sync</div>`;
+  if (w.id === 'network') return `<div class="mono" style="font-size:${compact ? '10.5px' : '12.5px'};display:flex;gap:10px"><span style="color:var(--eco)">↓ 42.8 MB/s</span><span style="color:var(--accent)">↑ 11.2 MB/s</span></div>`;
+  if (w.id === 'pomodoro') {
+    const mm = String(Math.floor(state.pomodoroSec / 60)).padStart(2, '0'), ss = String(state.pomodoroSec % 60).padStart(2, '0');
+    return `<div style="text-align:center;min-width:${compact ? '78px' : '120px'}"><div class="mono" style="font-size:${compact ? '16px' : '24px'};font-weight:600">${mm}:${ss}</div></div>`;
+  }
+  return `<div style="min-width:${compact ? '108px' : '164px'}"><div style="font-size:10px;color:var(--accent);font-weight:600;margin-bottom:3px">NOTES</div><div style="font-size:${compact ? '10px' : '12px'};color:#CBD5E1">• WorkerW 24H2<br/>• D2D Benchmark</div></div>`;
+}
+
+// ==================== STAGE ====================
+function buildFilterCss(m) {
+  const gMul = m.gam ? (m.gam / 100) : 1.0;
+  return `blur(${m.blur}px) saturate(${m.sat ?? 100}%) hue-rotate(${m.hue ?? 0}deg) brightness(${Math.round((m.bri ?? 100) * gMul)}%) contrast(${m.con ?? 100}%)`;
+}
+
+function renderStage() {
+  const wp1 = state.wallpapers.find(w => w.id === state.monitors[1].wpId);
+  const wp2 = state.monitorMode === 'independent' ? state.wallpapers.find(w => w.id === state.monitors[2].wpId) : wp1;
+
+  applyWpBackdrop(document.getElementById('stageWp1'), wp1);
+  applyWpBackdrop(document.getElementById('stageWp2'), wp2);
+  document.getElementById('stageDim1').style.opacity = state.monitors[1].dim / 100;
+  document.getElementById('stageDim2').style.opacity = state.monitors[2].dim / 100;
+  document.getElementById('stageWp1').style.filter = buildFilterCss(state.monitors[1]);
+  document.getElementById('stageWp2').style.filter = buildFilterCss(state.monitors[2]);
+  drawProceduralCanvas('stageCanvas1', wp1);
+  drawProceduralCanvas('stageCanvas2', wp2);
+
+  [1, 2].forEach(mon => {
+    const container = document.getElementById('stageWidgets' + mon);
+    container.innerHTML = '';
+    if (!state.masterWidgets) return;
+    state.widgets.filter(w => w.active && w.visible && w.monitor === mon).forEach(w => {
+      const div = document.createElement('div');
+      div.className = 'glass-widget draggable' + (state.selectedWidgetId === w.id ? ' selected-widget' : '');
+      div.style.cssText = getWidgetStyleStr(w, true) + `left:${w.x}%;top:${w.y}%;`;
+      div.innerHTML = renderWidgetInner(w, true);
+      div.onclick = (e) => { e.stopPropagation(); state.selectedWidgetId = w.id; renderStage(); };
+      makeDraggablePct(div, container, w);
+      container.appendChild(div);
+    });
+  });
+
+  const activeMonWidgets = state.widgets.filter(w => w.active && w.monitor === state.selectedMonitor);
+  document.getElementById('stageActiveWTitle').textContent = `Display ${state.selectedMonitor} Widgets (${activeMonWidgets.length})`;
+  document.getElementById('stageWidgetsRam').textContent = activeMonWidgets.reduce((a, w) => a + w.ram, 0).toFixed(1) + ' MB';
+  document.getElementById('stageActiveWidgetsList').innerHTML = activeMonWidgets.length === 0
+    ? `<div style="padding:18px;text-align:center;color:var(--text-muted);font-size:12.5px">No widgets on Display ${state.selectedMonitor}</div>`
+    : activeMonWidgets.map(w => `
+      <div class="widget-row">
+        <span style="width:7px;height:7px;border-radius:50%;background:${w.visible ? 'var(--accent)' : 'var(--text-muted)'}"></span>
+        <span class="widget-row-name">${w.name}</span>
+        <span class="widget-row-meta mono">${w.ram.toFixed(1)} MB · ${w.wakeLabel}</span>
+        <button class="btn btn-sm btn-ghost" onclick="toggleWidgetVis('${w.id}')">${w.visible ? 'Hide' : 'Show'}</button>
+        <button class="btn btn-sm btn-ghost" onclick="state.selectedWidgetId='${w.id}';switchView('widgets')">Edit</button>
+      </div>`).join('');
+
+  document.getElementById('stageSuspBadge').textContent = state.enginePaused ? 'Suspended' : 'Armed';
+  document.getElementById('stageSuspBadge').className = 'badge ' + (state.enginePaused ? 'badge-mod' : 'badge-eco');
+  updateTelemetryUI();
+}
+
+function makeDraggablePct(el, container, widget, onDrop) {
+  el.onpointerdown = (e) => {
+    if (widget.locked || state.deskLockAll) return;
+    e.stopPropagation();
+    const rect = container.getBoundingClientRect();
+    const startX = e.clientX, startY = e.clientY, origX = widget.x, origY = widget.y;
+    el.setPointerCapture(e.pointerId);
+    el.onpointermove = (ev) => {
+      let nx = origX + ((ev.clientX - startX) / rect.width) * 100;
+      let ny = origY + ((ev.clientY - startY) / rect.height) * 100;
+      if (state.deskSnap) { nx = Math.round(nx / 2) * 2; ny = Math.round(ny / 2) * 2; }
+      widget.x = Math.max(2, Math.min(82, nx)); widget.y = Math.max(4, Math.min(82, ny));
+      el.style.left = widget.x + '%'; el.style.top = widget.y + '%';
+    };
+    el.onpointerup = () => { el.onpointermove = null; el.onpointerup = null; if (onDrop) onDrop(); };
+  };
+}
+
+function selectMonitor(n) {
+  state.selectedMonitor = n;
+  document.getElementById('monBox1').classList.toggle('selected', n === 1);
+  document.getElementById('monBox2').classList.toggle('selected', n === 2);
+  const d1 = document.getElementById('monDot1'), d2 = document.getElementById('monDot2');
+  if (d1) { d1.style.background = n === 1 ? 'var(--accent)' : 'var(--text-muted)'; d1.style.boxShadow = n === 1 ? '0 0 6px var(--accent)' : 'none'; }
+  if (d2) { d2.style.background = n === 2 ? 'var(--accent)' : 'var(--text-muted)'; d2.style.boxShadow = n === 2 ? '0 0 6px var(--accent)' : 'none'; }
+  renderStage();
+}
+function setMonitorMode(mode, btn) {
+  state.monitorMode = mode;
+  btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  renderStage();
+}
+
+// ==================== WALLPAPERS ====================
+function setWpTab(tab, btn) { state.wpTab = tab; btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('active')); btn.classList.add('active'); renderWallpapers(); }
+function setWpType(t, btn) { state.wpType = t; document.querySelectorAll('[data-wtype]').forEach(b => b.classList.remove('active')); btn.classList.add('active'); renderWallpapers(); }
+function toggleZeroCost() { state.zeroCostOnly = !state.zeroCostOnly; document.getElementById('zeroCostChip').classList.toggle('active', state.zeroCostOnly); renderWallpapers(); }
+
+function renderWallpapers() {
+  const q = (document.getElementById('wpSearch')?.value || '').toLowerCase();
+  const sort = document.getElementById('wpSort')?.value || 'ram';
+  let list = state.wallpapers.filter(w => {
+    if (state.wpTab === 'favorites' && !w.fav) return false;
+    if (state.wpType !== 'all' && w.type !== state.wpType) return false;
+    if (state.zeroCostOnly && w.ram > 0) return false;
+    if (q && !(w.name.toLowerCase().includes(q) || w.codec.toLowerCase().includes(q) || w.type.toLowerCase().includes(q))) return false;
+    return true;
+  });
+  if (sort === 'ram') list.sort((a, b) => a.ram - b.ram);
+  if (sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
+
+  const grid = document.getElementById('wpGrid');
+  if (!list.length) {
+    grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;padding:38px"><div style="font-weight:500;margin-bottom:12px;color:var(--text-secondary)">No matching wallpapers</div><button class="btn btn-primary" onclick="openImportModal()">+ Import</button></div>`;
+    return;
+  }
+
+  grid.innerHTML = list.map(w => {
+    const isM1 = state.monitors[1].wpId === w.id, isM2 = state.monitors[2].wpId === w.id;
+    const effCls = w.ram <= 20 ? 'badge-eco' : w.ram <= 35 ? 'badge-mod' : 'badge-warn';
+    const effTxt = w.ram === 0 ? '0% STATIC' : `${w.ram.toFixed(0)} MB ${w.type === 'VIDEO' ? 'DXVA' : w.type === 'WEB' ? 'WEB' : 'HLSL'}`;
+    const bgStyle = w.img ? `background-image:url('${w.img}');background-size:cover;background-position:center` : `background:${w.grad || 'linear-gradient(135deg,#0D1520,#172536)'}`;
+    return `
+      <div class="wp-card ${state.selectedWpId === w.id ? 'selected' : ''}" onclick="selectWallpaper('${w.id}')">
+        <div class="wp-thumb" style="${bgStyle}">
+          <div class="wp-badges-top">
+            <div style="display:flex;gap:5px">
+              <span class="badge badge-neutral">${w.type}</span>
+              ${isM1 ? '<span class="badge badge-cyan">M1</span>' : ''}${isM2 ? '<span class="badge badge-cyan">M2</span>' : ''}
+            </div>
+            <span class="badge ${effCls}">${effTxt}</span>
+          </div>
+        </div>
+        <div class="wp-card-foot">
+          <div style="min-width:0">
+            <div class="wp-name">${w.name}</div>
+            <div class="wp-sub mono">${w.res} · ${w.fps ? w.fps + ' FPS' : 'STATIC'}</div>
+          </div>
+          <button class="btn btn-sm btn-ghost" style="color:${w.fav ? 'var(--accent)' : 'var(--text-muted)'}" onclick="event.stopPropagation();toggleFav('${w.id}')">${w.fav ? '♥' : '♡'}</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function selectWallpaper(id) { state.selectedWpId = id; renderWallpapers(); renderWpInspector(); }
+function toggleFav(id) { const w = state.wallpapers.find(x => x.id === id); if (w) w.fav = !w.fav; renderWallpapers(); }
+
+function renderWpInspector() {
+  const w = state.wallpapers.find(x => x.id === state.selectedWpId) || state.wallpapers[0];
+  const m = state.monitors[state.selectedMonitor];
+  const bgStyle = w.img ? `background-image:url('${w.img}');background-size:cover;background-position:center` : `background:${w.grad || 'linear-gradient(135deg,#0D1520,#172536)'}`;
+
+  document.getElementById('rightInspector').innerHTML = `
+    <div class="inspector-head">
+      <div style="font-size:14.5px;font-weight:600">${w.name}</div>
+      <span class="badge ${w.ram <= 20 ? 'badge-eco' : w.ram <= 35 ? 'badge-mod' : 'badge-warn'}">${w.ram === 0 ? '0% STATIC' : w.ram.toFixed(1) + ' MB'}</span>
+    </div>
+    <div class="inspector-body">
+      <div style="position:relative;aspect-ratio:16/9;border-radius:10px;overflow:hidden;border:1px solid var(--border-subtle)">
+        <div style="position:absolute;inset:0;${bgStyle};filter:blur(${m.blur}px)"></div>
+        <div style="position:absolute;inset:0;background:#000;opacity:${m.dim/100}"></div>
+      </div>
+      <div class="mono" style="text-align:center;font-size:11px;color:var(--text-secondary);background:var(--bg-surface);border:1px solid var(--border-subtle);padding:6px;border-radius:8px">
+        ${w.codec} · ${w.fps || 'OS'} FPS · ${w.res}
+      </div>
+      ${w.type === 'WEB' ? `<div class="mono" style="font-size:11px;color:var(--warn);background:var(--warn-tint);border:1px solid rgba(248,113,113,0.25);padding:7px 10px;border-radius:8px">Isolated WebView2 helper · +68 MB</div>` : ''}
+      <div class="field">
+        <span class="field-label">Monitor</span>
+        <div class="segmented" style="width:100%;display:grid;grid-template-columns:repeat(3,1fr)">
+          <button class="${state.selectedMonitor===1?'active':''}" onclick="state.selectedMonitor=1;renderWpInspector()">Display 1</button>
+          <button class="${state.selectedMonitor===2?'active':''}" onclick="state.selectedMonitor=2;renderWpInspector()">Display 2</button>
+          <button onclick="applyWallpaper('all')">All</button>
+        </div>
+      </div>
+      <div class="field">
+        <span class="field-label">Fit</span>
+        <div class="segmented" style="width:100%;display:grid;grid-template-columns:repeat(3,1fr)">
+          ${['Fill','Fit','Stretch'].map(f => `<button class="${m.fit===f?'active':''}" onclick="state.monitors[state.selectedMonitor].fit='${f}';renderWpInspector()">${f}</button>`).join('')}
+        </div>
+      </div>
+      <div class="field">
+        <div class="field-row"><span class="field-label">Speed</span><span class="field-val mono">${m.speed.toFixed(1)}×</span></div>
+        <input type="range" min="0.2" max="2.0" step="0.1" value="${m.speed}" oninput="state.monitors[state.selectedMonitor].speed=parseFloat(this.value);renderWpInspector()" />
+      </div>
+      <div class="field">
+        <div class="field-row"><span class="field-label">FPS Cap</span><span class="field-val mono">${m.fps}</span></div>
+        <input type="range" min="15" max="60" step="15" value="${m.fps}" oninput="state.monitors[state.selectedMonitor].fps=parseInt(this.value);renderWpInspector()" />
+      </div>
+      <div class="field">
+        <div class="field-row"><span class="field-label">Dim</span><span class="field-val mono">${m.dim}%</span></div>
+        <input type="range" min="0" max="60" step="5" value="${m.dim}" oninput="state.monitors[state.selectedMonitor].dim=parseInt(this.value);renderWpInspector();renderStage()" />
+      </div>
+      <div class="field">
+        <div class="field-row"><span class="field-label">Blur</span><span class="field-val mono">${m.blur}px</span></div>
+        <input type="range" min="0" max="16" step="1" value="${m.blur}" oninput="state.monitors[state.selectedMonitor].blur=parseInt(this.value);renderWpInspector();renderStage()" />
+      </div>
+      <div class="field-row"><span class="field-label">Mute Audio</span><div class="switch ${m.mute?'on':''}" onclick="state.monitors[state.selectedMonitor].mute=!state.monitors[state.selectedMonitor].mute;renderWpInspector()"></div></div>
+      <div class="field-row"><span class="field-label">Fullscreen Auto-Pause</span><div class="switch ${m.autoPause?'on':''}" onclick="state.monitors[state.selectedMonitor].autoPause=!state.monitors[state.selectedMonitor].autoPause;renderWpInspector()"></div></div>
+    </div>
+    <div class="inspector-foot">
+      <button class="btn" onclick="openColorModal()">Color & Fit</button>
+      <button class="btn btn-primary" style="flex:1" onclick="applyWallpaper(state.selectedMonitor)">Apply to Display ${state.selectedMonitor}</button>
+    </div>`;
+}
+
+function openColorModal() {
+  const w = state.wallpapers.find(x => x.id === state.selectedWpId) || state.wallpapers[0];
+  document.getElementById('colorModalTitle').textContent = w.name;
+  applyWpBackdrop(document.getElementById('colorModalWp'), w);
+  renderColorModalControls();
+  document.getElementById('colorModal').classList.add('open');
+}
+function closeColorModal() { document.getElementById('colorModal').classList.remove('open'); }
+function renderColorModalControls() {
+  const m = state.monitors[state.selectedMonitor];
+  document.getElementById('colorModalWp').style.filter = buildFilterCss(m);
+  document.getElementById('colorModalDim').style.opacity = m.dim / 100;
+  document.getElementById('colorFitSelect').value = m.fit;
+  document.getElementById('colorMuteSwitch').classList.toggle('on', m.mute);
+  const sliders = [
+    { k: 'sat', label: 'Saturation', min: 0, max: 200, step: 1, val: m.sat, fmt: v => v + '%' },
+    { k: 'hue', label: 'Hue', min: -180, max: 180, step: 1, val: m.hue, fmt: v => v + '°' },
+    { k: 'bri', label: 'Brightness', min: 25, max: 200, step: 1, val: m.bri, fmt: v => v + '%' },
+    { k: 'con', label: 'Contrast', min: 40, max: 200, step: 1, val: m.con, fmt: v => v + '%' },
+    { k: 'gam', label: 'Gamma', min: 40, max: 220, step: 5, val: m.gam, fmt: v => (v / 100).toFixed(2) },
+    { k: 'speed', label: 'Speed', min: 0.2, max: 2.5, step: 0.1, val: m.speed, fmt: v => Number(v).toFixed(1) + '×' }
+  ];
+  document.getElementById('colorModalSliders').innerHTML = sliders.map(s => {
+    const pct = (((s.val - s.min) / (s.max - s.min)) * 100).toFixed(1);
+    return `<div class="fluent-slider-wrap">
+      <div class="fluent-slider-head"><span>${s.label}</span><span class="mono" style="color:var(--text-secondary)">${s.fmt(s.val)}</span></div>
+      <input class="fluent-range" type="range" min="${s.min}" max="${s.max}" step="${s.step}" value="${s.val}" style="--pct:${pct}%" oninput="setColorParam('${s.k}', parseFloat(this.value))" />
+    </div>`;
+  }).join('');
+}
+function setColorParam(key, val) {
+  state.monitors[state.selectedMonitor][key] = val;
+  renderColorModalControls();
+  renderStage();
+  if (state.view === 'wallpapers') renderWpInspector();
+}
+function toggleColorMute() {
+  state.monitors[state.selectedMonitor].mute = !state.monitors[state.selectedMonitor].mute;
+  renderColorModalControls();
+}
+function resetColorParams() {
+  Object.assign(state.monitors[state.selectedMonitor], { sat: 100, hue: 0, bri: 100, con: 100, gam: 100, speed: 1.0, dim: 12, blur: 0, fit: 'Fill', mute: true });
+  renderColorModalControls();
+  renderStage();
+  showToast('Color & playback reset');
+}
+
+function applyWallpaper(target) {
+  const w = state.wallpapers.find(x => x.id === state.selectedWpId);
+  if (!w) return;
+  if (target === 'all') { state.monitors[1].wpId = w.id; state.monitors[2].wpId = w.id; }
+  else state.monitors[target].wpId = w.id;
+  state.trimmedBonus = 0;
+  renderWallpapers(); renderStage(); updateTelemetryUI();
+  showToast(`Applied ${w.name}`);
+}
+
+// ==================== WIDGETS STUDIO ====================
+function setWidgetCat(cat, btn) { state.widgetCat = cat; btn.parentElement.querySelectorAll('.chip').forEach(c => c.classList.remove('active')); btn.classList.add('active'); renderWidgetGallery(); }
+
+function renderWidgetGallery() {
+  const list = state.widgets.filter(w => state.widgetCat === 'all' ? true : state.widgetCat === 'active' ? w.active : w.cat === state.widgetCat);
+  const wp1 = state.wallpapers.find(x => x.id === state.monitors[1].wpId);
+  const bgStyle = wp1?.img ? `background-image:url('${wp1.img}');background-size:cover;background-position:center` : `background:linear-gradient(145deg,#0D1622,#142131)`;
+
+  document.getElementById('widgetGallery').innerHTML = list.map(w => `
+    <div class="widget-card ${state.selectedWidgetId === w.id ? 'selected' : ''}" onclick="selectWidget('${w.id}')">
+      <div class="widget-card-stage" style="${bgStyle}">
+        <div class="wp-badges-top">
+          ${w.active ? `<span class="badge badge-cyan">M${w.monitor}</span>` : '<span></span>'}
+          <span class="badge ${w.active ? 'badge-eco' : 'badge-neutral'}">${w.active ? 'Active' : 'Off'}</span>
+        </div>
+        <div class="glass-widget" style="position:relative;${getWidgetStyleStr(w, true)}">${renderWidgetInner(w, true)}</div>
+      </div>
+      <div class="wp-card-foot">
+        <div>
+          <div class="wp-name">${w.name}</div>
+          <div class="wp-sub mono">${w.ram.toFixed(1)} MB · ${w.wakeLabel}</div>
+        </div>
+        <button class="btn btn-sm ${w.active ? 'btn-outline-accent' : ''}" onclick="event.stopPropagation();toggleWidgetActive('${w.id}')">${w.active ? 'Added' : '+ Add'}</button>
+      </div>
+    </div>`).join('');
+}
+
+function selectWidget(id) { state.selectedWidgetId = id; renderWidgetGallery(); renderWidgetInspector(); }
+function toggleWidgetActive(id) { const w = state.widgets.find(x => x.id === id); if (!w) return; w.active = !w.active; w.visible = true; renderWidgetGallery(); renderWidgetInspector(); renderStage(); updateTelemetryUI(); }
+function toggleWidgetVis(id) { const w = state.widgets.find(x => x.id === id); if (!w) return; w.visible = !w.visible; renderStage(); }
+
+function renderWidgetInspector() {
+  const w = state.widgets.find(x => x.id === state.selectedWidgetId) || state.widgets[0];
+  const wp1 = state.wallpapers.find(x => x.id === state.monitors[1].wpId);
+  const bgStyle = wp1?.img ? `background-image:url('${wp1.img}')` : `background:linear-gradient(145deg,#0D1622,#142131)`;
+  const tab = state.widgetInspectorTab;
+
+  let bodyControls = '';
+  if (tab === 'style') {
+    bodyControls = `
+      <div class="field">
+        <span class="field-label">Material</span>
+        <div class="segmented" style="width:100%;display:grid;grid-template-columns:repeat(4,1fr)">
+          ${['Acrylic','Mica','Clear','Solid'].map(mat => `<button class="${w.material===mat?'active':''}" onclick="updateWidgetProp('${w.id}','material','${mat}')">${mat}</button>`).join('')}
+        </div>
+      </div>
+      <div class="field"><div class="field-row"><span class="field-label">Opacity</span><span class="field-val mono">${w.opacity}%</span></div><input type="range" min="15" max="95" value="${w.opacity}" oninput="updateWidgetProp('${w.id}','opacity',parseInt(this.value))" /></div>
+      <div class="field"><div class="field-row"><span class="field-label">Blur</span><span class="field-val mono">${w.material==='Solid'||state.profile==='ultra'?'0px':w.blur+'px'}</span></div><input type="range" min="0" max="32" value="${w.blur}" oninput="updateWidgetProp('${w.id}','blur',parseInt(this.value))" /></div>
+      <div class="field"><div class="field-row"><span class="field-label">Radius</span><span class="field-val mono">${w.radius}px</span></div><input type="range" min="0" max="28" value="${w.radius}" oninput="updateWidgetProp('${w.id}','radius',parseInt(this.value))" /></div>
+      <div class="field"><div class="field-row"><span class="field-label">Border Specular</span><span class="field-val mono">${w.specular}%</span></div><input type="range" min="0" max="40" value="${w.specular}" oninput="updateWidgetProp('${w.id}','specular',parseInt(this.value))" /></div>
+      <div class="field"><div class="field-row"><span class="field-label">Scale</span><span class="field-val mono">${w.scale}%</span></div><input type="range" min="80" max="125" value="${w.scale}" oninput="updateWidgetProp('${w.id}','scale',parseInt(this.value))" /></div>`;
+  } else if (tab === 'layout') {
+    bodyControls = `
+      <div class="field">
+        <span class="field-label">Display</span>
+        <div class="segmented" style="width:100%;display:grid;grid-template-columns:1fr 1fr">
+          <button class="${w.monitor===1?'active':''}" onclick="updateWidgetProp('${w.id}','monitor',1)">Display 1</button>
+          <button class="${w.monitor===2?'active':''}" onclick="updateWidgetProp('${w.id}','monitor',2)">Display 2</button>
+        </div>
+      </div>
+      <div class="field">
+        <span class="field-label">Anchor</span>
+        <div class="anchor-grid">
+          ${[[4,8],[40,8],[68,8],[4,40],[40,40],[68,40],[4,74],[40,74],[66,72]].map(([ax,ay]) => `<button class="anchor-dot ${Math.abs(w.x-ax)<8&&Math.abs(w.y-ay)<8?'active':''}" onclick="wAnchor('${w.id}',${ax},${ay})"><span></span></button>`).join('')}
+        </div>
+      </div>
+      <div class="field-row"><span class="field-label">Lock Position</span><div class="switch ${w.locked?'on':''}" onclick="updateWidgetProp('${w.id}','locked',!${w.locked})"></div></div>
+      <div class="field-row"><span class="field-label">Click-Through</span><div class="switch ${w.clickThrough?'on':''}" onclick="updateWidgetProp('${w.id}','clickThrough',!${w.clickThrough})"></div></div>
+      <div class="field-row"><span class="field-label">Survive Win+D</span><div class="switch on" onclick="this.classList.toggle('on')"></div></div>`;
+  } else {
+    bodyControls = w.id === 'clock' ? `
+      <div class="field-row"><span class="field-label">24-Hour</span><div class="switch ${w.h24?'on':''}" onclick="updateWidgetProp('clock','h24',!${w.h24})"></div></div>
+      <div class="field-row"><span class="field-label">Show Seconds <span class="badge badge-neutral" style="margin-left:6px">1 Hz</span></span><div class="switch ${w.showSeconds?'on':''}" onclick="updateWidgetProp('clock','showSeconds',!${w.showSeconds})"></div></div>` : `
+      <div class="field-row"><span class="field-label">Cadence</span><span class="badge badge-eco">${w.wakeLabel}</span></div>
+      <div class="field-row"><span class="field-label">Pause When Occluded</span><div class="switch on" onclick="this.classList.toggle('on')"></div></div>`;
+  }
+
+  document.getElementById('rightInspector').innerHTML = `
+    <div class="inspector-head">
+      <div>
+        <div style="font-size:14.5px;font-weight:600">${w.name}</div>
+        <div class="mono" style="font-size:11px;color:var(--text-muted)">${w.ram.toFixed(1)} MB · ${w.wakeLabel}</div>
+      </div>
+      <span class="badge badge-cyan">${w.material}</span>
+    </div>
+    <div class="inspector-body">
+      <div class="widget-preview-box" style="${bgStyle}">
+        <div style="position:absolute;inset:0;background:rgba(0,0,0,0.18)"></div>
+        <div class="glass-widget" style="position:relative;${getWidgetStyleStr(w, false)}">${renderWidgetInner(w, false)}</div>
+      </div>
+      <div class="segmented" style="width:100%;display:grid;grid-template-columns:repeat(3,1fr)">
+        ${['style','layout','data'].map(t => `<button class="${tab===t?'active':''}" onclick="state.widgetInspectorTab='${t}';renderWidgetInspector()">${t[0].toUpperCase()+t.slice(1)}</button>`).join('')}
+      </div>
+      ${bodyControls}
+    </div>
+    <div class="inspector-foot">
+      <button class="btn" onclick="resetWidgetStyle('${w.id}')">Reset</button>
+      <button class="btn ${w.active ? 'btn-danger' : 'btn-primary'}" style="flex:1" onclick="toggleWidgetActive('${w.id}')">${w.active ? 'Remove' : 'Add to Display ' + w.monitor}</button>
+    </div>`;
+}
+
+function updateWidgetProp(id, key, val) { const w = state.widgets.find(x => x.id === id); if (!w) return; w[key] = val; renderWidgetInspector(); renderWidgetGallery(); renderStage(); updateTelemetryUI(); }
+function wAnchor(id, x, y) { const w = state.widgets.find(v => v.id === id); if (w) { w.x = x; w.y = y; renderWidgetInspector(); renderStage(); } }
+function resetWidgetStyle(id) { const w = state.widgets.find(v => v.id === id); if (!w) return; Object.assign(w, { material: 'Acrylic', opacity: 56, blur: 18, radius: 16, specular: 16, scale: 100 }); renderWidgetInspector(); renderWidgetGallery(); renderStage(); }
+function syncGlassToWallpaper() {
+  const wp1 = state.wallpapers.find(x => x.id === state.monitors[1].wpId);
+  if (wp1 && wp1.accent) setAccent(wp1.accent, false);
+  state.widgets.forEach(w => { w.opacity = 54; w.blur = 20; w.specular = 18; w.radius = 16; });
+  renderStage();
+  if (state.view === 'widgets') { renderWidgetGallery(); renderWidgetInspector(); }
+  showToast('Glass synced');
+}
+
+// ==================== LAYOUTS ====================
+function renderLayouts() {
+  document.getElementById('layoutsGrid').innerHTML = state.layouts.map(l => {
+    const wp = state.wallpapers.find(w => w.id === l.wp1);
+    const bgStyle = wp?.img ? `background-image:url('${wp.img}');background-size:cover;background-position:center` : `background:${wp?.grad || 'linear-gradient(135deg,#0D1520,#162436)'}`;
+    const isAct = state.activeLayoutId === l.id;
+    const estRam = (3.1 + (l.profile === 'ultra' ? 0 : (wp?.ram || 0)) + l.activeWidgets.length * 1.9).toFixed(1);
+    return `
+      <div class="layout-card ${isAct ? 'active' : ''}">
+        <div class="layout-preview" style="${bgStyle}">
+          <div style="position:absolute;inset:0;background:rgba(0,0,0,0.22)"></div>
+          <div class="glass-widget" style="left:12px;top:12px;padding:6px 10px;border-radius:10px;background:rgba(15,19,27,0.62);backdrop-filter:blur(10px)">
+            <div class="mono" style="font-size:15px;font-weight:500">${getNowTimeStr(false, true)}</div>
+          </div>
+          <span class="badge ${l.profile==='ultra'?'badge-eco':'badge-cyan'}" style="position:absolute;right:12px;bottom:12px">${estRam} MB · ${l.profile.toUpperCase()}</span>
+        </div>
+        <div class="layout-body">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <strong style="font-size:13.5px">${l.name}</strong>
+              ${isAct ? '<span class="badge badge-eco">Active</span>' : ''}
+            </div>
+            <div class="mono" style="font-size:11.5px;color:var(--text-muted);margin-top:3px">${l.monitors} · ${l.activeWidgets.length} ${l.activeWidgets.length === 1 ? 'Widget' : 'Widgets'}</div>
+          </div>
+          <button class="btn btn-sm ${isAct ? 'btn-outline-accent' : 'btn-primary'}" onclick="applyLayout('${l.id}')">${isAct ? 'Applied' : 'Apply'}</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function applyLayout(id) {
+  const l = state.layouts.find(x => x.id === id); if (!l) return;
+  state.activeLayoutId = id; state.monitors[1].wpId = l.wp1; state.monitors[2].wpId = l.wp2;
+  state.widgets.forEach(w => { w.active = l.activeWidgets.includes(w.id); w.visible = true; });
+  setProfile(l.profile, false);
+  document.getElementById('stageLayoutName').textContent = l.name;
+  renderLayouts(); renderStage(); updateTelemetryUI();
+  showToast(`Layout: ${l.name}`);
+}
+function simulateBatterySwitch() { applyLayout('battery-eco'); showToast('Battery event → Battery Ultra-Eco (0% GPU)'); }
+
+// ==================== PERFORMANCE ====================
+function renderPerformance() {
+  const defs = [
+    { id: 'ultra', name: 'Ultra Lightweight', badge: '6–12 MB · 0% GPU', spec: 'Solid · 0ms · WARP' },
+    { id: 'balanced', name: 'Balanced', badge: '15–35 MB · <0.5% CPU', spec: 'DXVA 30 FPS · Acrylic · 95% Pause' },
+    { id: 'visual', name: 'Visual Experience', badge: '30–60 MB · 60 FPS', spec: 'HLSL Shaders · Audio · Springs' },
+    { id: 'custom', name: 'Custom', badge: 'Per-Item', spec: 'Manual FPS & Blur' }
+  ];
+  document.getElementById('perfProfileCards').innerHTML = defs.map(d => `
+    <div class="prof-card ${state.profile === d.id ? 'active' : ''}" onclick="setProfile('${d.id}')">
+      <div class="card-title"><span>${d.name}</span>${state.profile === d.id ? '<span class="badge badge-eco">Active</span>' : ''}</div>
+      <div style="margin-top:8px"><span class="badge ${d.id==='ultra'?'badge-eco':'badge-cyan'}">${d.badge}</span></div>
+      <div class="prof-spec mono">${d.spec}</div>
+    </div>`).join('');
+
+  document.getElementById('appRulesList').innerHTML = state.appRules.map((r, i) => `
+    <div class="setting-row">
+      <div class="mono" style="font-size:12.5px;font-weight:500">${r.exe}</div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span class="badge badge-neutral">${r.action}</span>
+        <span class="badge badge-cyan">${r.trigger}</span>
+        <button class="btn btn-sm btn-ghost" onclick="state.appRules.splice(${i},1);renderPerformance()">✕</button>
+      </div>
+    </div>`).join('');
+  updateTelemetryUI();
+}
+
+function setProfile(p, toast = true) {
+  state.profile = p;
+  document.documentElement.setAttribute('data-profile', p);
+  document.querySelectorAll('#railProfileSeg button').forEach(b => b.classList.toggle('active', b.dataset.p === p));
+  const map = { ultra: 'Ultra', balanced: 'Balanced', visual: 'Visual', custom: 'Custom' };
+  document.getElementById('railProfileTag').textContent = map[p];
+  document.querySelectorAll('#trayProfileSeg button').forEach((b, idx) => b.classList.toggle('active', ['ultra','balanced','visual'][idx] === p));
+  if (state.view === 'performance') renderPerformance();
+  if (state.view === 'widgets') { renderWidgetGallery(); renderWidgetInspector(); }
+  renderStage(); updateTelemetryUI();
+  if (toast) showToast(`Profile: ${map[p]}`);
+}
+function trimMemory() { state.trimmedBonus = 2.4; updateTelemetryUI(); showToast('Working set trimmed (-2.4 MB)'); }
+function addAppRule() {
+  const exe = prompt('Executable name:', 'valorant.exe');
+  if (!exe) return;
+  state.appRules.push({ exe: exe.trim(), action: 'Pause & Release', trigger: 'Fullscreen' });
+  renderPerformance();
+}
+
+// ==================== SETTINGS (ZERO-CAPTION + GITHUB UPDATES + ABOUT) ====================
+function switchSettingsTab(tab, btn) {
+  state.settingsTab = tab;
+  btn.parentElement.querySelectorAll('.subtab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  renderSettings();
+}
+
+function renderSettings() {
+  const el = document.getElementById('settingsContent');
+  if (state.settingsTab === 'appearance') {
+    const swatches = ['#38BDF8', '#34D399', '#FBBF24', '#FB7185'];
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-title">Studio</div>
+        <div class="setting-row">
+          <div class="setting-title">Theme</div>
+          <div class="segmented">
+            <button class="${state.theme==='dark'?'active':''}" onclick="setTheme('dark')">Dark</button>
+            <button class="${state.theme==='light'?'active':''}" onclick="setTheme('light')">Light</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-title">Accent</div>
+          <div class="swatch-row">${swatches.map(c => `<div class="swatch ${state.accent===c?'active':''}" style="background:${c}" onclick="setAccent('${c}')"></div>`).join('')}</div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-title">Renderer</div>
+          <select class="ctrl-select" onchange="showToast('Renderer: '+this.value)">
+            <option>Adaptive (Auto)</option>
+            <option>Software (0% GPU)</option>
+            <option>Skia Hardware</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <div class="setting-title">Reduce Transparency</div>
+          <div class="switch ${state.profile==='ultra'?'on':''}" onclick="setProfile(state.profile==='ultra'?'balanced':'ultra')"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Widget Defaults</div>
+        <div class="setting-row">
+          <div class="setting-title">Auto-Sync Glass to Wallpaper</div>
+          <div class="switch on" onclick="this.classList.toggle('on')"></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-title">Default Material</div>
+          <select class="ctrl-select"><option>Acrylic</option><option>Mica</option><option>Clear</option><option>Solid (0% GPU)</option></select>
+        </div>
+      </div>`;
+  } else if (state.settingsTab === 'monitors') {
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-title">Connected Displays</div>
+        <div class="setting-row">
+          <div><div class="setting-title">Display 1 (Primary)</div><div class="setting-meta mono">2560×1440 · 144Hz · 125% DPI</div></div>
+          <span class="badge badge-eco">Active</span>
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-title">Display 2</div><div class="setting-meta mono">1920×1080 · 60Hz · 100% DPI</div></div>
+          <span class="badge badge-eco">Active</span>
+        </div>
+        <div class="setting-row"><div class="setting-title">Remember Layout per Topology</div><div class="switch on" onclick="this.classList.toggle('on')"></div></div>
+        <div class="setting-row"><div class="setting-title">HDR SDR White-Level Tone Mapping</div><div class="switch on" onclick="this.classList.toggle('on')"></div></div>
+      </div>`;
+  } else if (state.settingsTab === 'system') {
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-title">Lifecycle & Hotkeys</div>
+        <div class="setting-row"><div class="setting-title">Start Engine with Windows</div><div class="switch on" onclick="this.classList.toggle('on')"></div></div>
+        <div class="setting-row"><div class="setting-title">Exit Studio to 0 MB on Close</div><div class="switch on" onclick="this.classList.toggle('on')"></div></div>
+        <div class="setting-row">
+          <div class="setting-title">Tray Click Action</div>
+          <select class="ctrl-select"><option>Compact Flyout</option><option>Open Studio</option><option>Pause / Resume</option></select>
+        </div>
+        <div class="setting-row">
+          <div class="setting-title">Global Hotkeys</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <span class="badge badge-neutral">Ctrl+Alt+P Pause</span>
+            <span class="badge badge-neutral">Ctrl+Alt+W Widgets</span>
+            <span class="badge badge-neutral">Ctrl+Alt+E Edit</span>
+          </div>
+        </div>
+      </div>`;
+  } else if (state.settingsTab === 'storage') {
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-title">Library & Recovery</div>
+        <div class="setting-row">
+          <div><div class="setting-title">Library Path</div><div class="setting-meta mono">%LOCALAPPDATA%\\WallpaperStudio\\Library · 184 MB</div></div>
+          <button class="btn btn-sm" onclick="showToast('Opened Library folder')">Open</button>
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-title">Thumbnail Cache</div><div class="setting-meta mono">12.4 MB</div></div>
+          <button class="btn btn-sm" onclick="showToast('Cache cleared')">Clear</button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-title">Safe Mode Reset</div>
+          <button class="btn btn-sm" onclick="applyLayout('zero-study')">Reset</button>
+        </div>
+      </div>`;
+  } else if (state.settingsTab === 'updates') {
+    const r = state.latestRelease;
+    let statusBlock = '';
+    if (state.updateStatus === 'checking') {
+      statusBlock = `<div class="update-banner mono" style="font-size:12px;color:var(--accent)">Fetching ${GITHUB_REPO}/releases/latest ...</div>`;
+    } else if (state.updateStatus === 'available') {
+      statusBlock = `
+        <div class="update-banner">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:8px">
+              <strong class="mono" style="font-size:14px">${r.tag}</strong>
+              <span class="badge badge-cyan">Available</span>
+              <span class="badge badge-eco">SHA-256 Verified</span>
+            </div>
+            <span class="mono" style="font-size:11.5px;color:var(--text-muted)">${r.size} · ${r.date}</span>
+          </div>
+          <ul class="update-list">${r.notes.map(n => `<li>${n}</li>`).join('')}</ul>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+            <span class="mono" style="font-size:11px;color:var(--text-muted)">SHA-256: ${r.sha256}</span>
+            <div style="display:flex;gap:8px">
+              <button class="btn btn-sm" onclick="showToast('Opening https://${GITHUB_REPO}/releases/tag/${r.tag}')">GitHub ↗</button>
+              <button class="btn btn-sm btn-primary" onclick="downloadUpdate()">Download & Install</button>
+            </div>
+          </div>
+        </div>`;
+    } else if (state.updateStatus === 'downloading') {
+      statusBlock = `
+        <div class="update-banner">
+          <div style="display:flex;justify-content:space-between;font-size:12px">
+            <span class="mono">Downloading ${r.tag} (${r.size})</span>
+            <span class="mono" style="color:var(--accent)">${state.updateProgress}%</span>
+          </div>
+          <div class="progress-bar"><div class="progress-fill" style="width:${state.updateProgress}%"></div></div>
+        </div>`;
+    } else {
+      statusBlock = `<div class="update-banner" style="border-color:rgba(52,211,153,0.3);display:flex;align-items:center;justify-content:space-between">
+        <span class="mono" style="font-size:12px;color:var(--eco)">● ${state.version} is up to date</span>
+        <span class="mono" style="font-size:11px;color:var(--text-muted)">Checked just now</span>
+      </div>`;
+    }
+
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-title">
+          <span>GitHub Releases</span>
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="mono" style="font-size:11.5px;color:var(--text-muted)">${state.version}</span>
+            <button class="btn btn-sm" onclick="checkGithubUpdates()">Check for Updates</button>
+          </div>
+        </div>
+        ${statusBlock}
+        <div class="setting-row">
+          <div class="setting-title">Source Repository</div>
+          <span class="mono" style="font-size:12px;color:var(--text-secondary)">${GITHUB_REPO}</span>
+        </div>
+        <div class="setting-row">
+          <div class="setting-title">Release Channel</div>
+          <div class="segmented">
+            <button class="${state.updateChannel==='stable'?'active':''}" onclick="state.updateChannel='stable';renderSettings()">Stable</button>
+            <button class="${state.updateChannel==='prerelease'?'active':''}" onclick="state.updateChannel='prerelease';renderSettings()">Pre-release</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-title">Check on Studio Launch</div>
+          <div class="switch ${state.autoCheckUpdates?'on':''}" onclick="state.autoCheckUpdates=!state.autoCheckUpdates;renderSettings()"></div>
+        </div>
+      </div>`;
+  } else {
+    el.innerHTML = `
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:14px;border-bottom:1px solid var(--border-subtle)">
+          <div style="display:flex;align-items:center;gap:12px">
+            <div class="brand-mark" style="width:36px;height:36px;border-radius:10px">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 3 21 8.5 12 14 3 8.5 12 3"/><polyline points="3 14.5 12 20 21 14.5"/></svg>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px">
+                <strong style="font-size:15px">${APP_NAME}</strong>
+                <span class="badge badge-neutral">Name TBD</span>
+                <span class="badge badge-eco">Open Source</span>
+              </div>
+              <div class="mono" style="font-size:11.5px;color:var(--text-muted);margin-top:3px">${state.version} · x86_64-pc-windows-msvc · GPL-3.0</div>
+            </div>
+          </div>
+          <button class="btn btn-sm" onclick="copyDiagnostics()">Copy Diagnostics</button>
+        </div>
+        <div class="setting-row"><div class="setting-title">Engine</div><span class="mono" style="font-size:12px;color:var(--text-secondary)">Rust · Win32 · D3D11 · Direct2D · taffy</span></div>
+        <div class="setting-row"><div class="setting-title">Interface</div><span class="mono" style="font-size:12px;color:var(--text-secondary)">Slint</span></div>
+        <div class="setting-row"><div class="setting-title">IPC</div><span class="badge badge-eco">\\\\.\\pipe\\engine-v1 · Connected</span></div>
+        <div class="setting-row"><div class="setting-title">Repository</div><button class="btn btn-sm btn-ghost" style="color:var(--accent)" onclick="showToast('https://${GITHUB_REPO}')">${GITHUB_REPO} ↗</button></div>
+        <div class="setting-row"><div class="setting-title">Issues</div><button class="btn btn-sm" onclick="showToast('Opening GitHub Issues')">Report Issue ↗</button></div>
+        <div class="setting-row"><div class="setting-title">Third-Party Licenses</div><button class="btn btn-sm" onclick="showToast('windows-rs · taffy · postcard · Slint · Phosphor Icons')">View</button></div>
+      </div>`;
+  }
+}
+
+function checkGithubUpdates() {
+  state.updateStatus = 'checking';
+  renderSettings();
+  setTimeout(() => {
+    state.updateStatus = state.version === state.latestRelease.tag ? 'up-to-date' : 'available';
+    updateUpdateDots();
+    renderSettings();
+  }, 650);
+}
+
+function downloadUpdate() {
+  state.updateStatus = 'downloading';
+  state.updateProgress = 0;
+  renderSettings();
+  const iv = setInterval(() => {
+    state.updateProgress = Math.min(100, state.updateProgress + 18);
+    renderSettings();
+    if (state.updateProgress >= 100) {
+      clearInterval(iv);
+      state.version = state.latestRelease.tag;
+      state.updateStatus = 'up-to-date';
+      updateUpdateDots();
+      renderSettings();
+      showToast(`Updated to ${state.version} (SHA-256 verified)`);
+    }
+  }, 140);
+}
+
+function copyDiagnostics() {
+  const m = calcMetrics();
+  const text = `Version: ${state.version} | OS: Windows 11 x64 | Engine RAM: ${m.ram.toFixed(1)} MB | CPU: ${m.cpu.toFixed(1)}% | GPU: ${m.gpu.toFixed(1)}% | Profile: ${state.profile}`;
+  if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+  showToast('Diagnostics copied to clipboard');
+}
+
+function setTheme(t) {
+  state.theme = t;
+  document.documentElement.setAttribute('data-theme', t);
+  renderThemeIcon();
+  if (state.view === 'settings') renderSettings();
+}
+function toggleThemeQuick() { setTheme(state.theme === 'dark' ? 'light' : 'dark'); }
+function setAccent(c, toast = true) {
+  state.accent = c;
+  document.documentElement.style.setProperty('--accent', c);
+  document.documentElement.style.setProperty('--accent-hover', c);
+  if (state.view === 'settings') renderSettings();
+  if (toast) showToast('Accent updated');
+}
+function resetDefaults() { setTheme('dark'); setAccent('#38BDF8', false); setProfile('balanced', false); applyLayout('obsidian-focus'); showToast('Defaults restored'); }
+
+// ==================== DESKTOP EDIT MODE ====================
+function openDesktopOverlay() {
+  document.getElementById('desktopOverlay').classList.add('open');
+  const wp1 = state.wallpapers.find(w => w.id === state.monitors[1].wpId);
+  applyWpBackdrop(document.getElementById('deskWpLayer'), wp1);
+  document.getElementById('deskDimLayer').style.opacity = state.monitors[1].dim / 100;
+  document.getElementById('deskWpLayer').style.filter = `blur(${state.monitors[1].blur}px)`;
+  drawProceduralCanvas('deskCanvas', wp1);
+  renderDesktopOverlayWidgets();
+}
+function closeDesktopOverlay() {
+  document.getElementById('desktopOverlay').classList.remove('open');
+  document.getElementById('trayFlyout').classList.remove('open');
+  renderStage();
+}
+function renderDesktopOverlayWidgets() {
+  const layer = document.getElementById('deskWidgetsLayer');
+  layer.innerHTML = '';
+  if (!state.masterWidgets) return;
+  state.widgets.filter(w => w.active && w.visible && w.monitor === 1).forEach(w => {
+    const div = document.createElement('div');
+    div.className = 'glass-widget draggable' + (state.selectedWidgetId === w.id ? ' selected-widget' : '');
+    div.style.cssText = getWidgetStyleStr(w, false) + `left:${w.x}%;top:${w.y}%;`;
+    div.innerHTML = renderWidgetInner(w, false);
+    div.onclick = (e) => { e.stopPropagation(); state.selectedWidgetId = w.id; if (w.id === 'pomodoro') state.pomodoroRunning = !state.pomodoroRunning; renderDesktopOverlayWidgets(); };
+    makeDraggablePct(div, layer, w);
+    layer.appendChild(div);
+  });
+}
+function toggleDeskSnap() {
+  state.deskSnap = !state.deskSnap;
+  document.getElementById('deskSnapGrid').classList.toggle('visible', state.deskSnap);
+  document.getElementById('deskSnapBtn').textContent = state.deskSnap ? 'Snap: 16px' : 'Snap: Off';
+  document.getElementById('deskSnapBtn').classList.toggle('btn-outline-accent', state.deskSnap);
+}
+function toggleDeskLockAll() {
+  state.deskLockAll = !state.deskLockAll;
+  document.getElementById('deskLockBtn').textContent = state.deskLockAll ? 'Unlock All' : 'Lock All';
+  document.getElementById('deskLockBtn').classList.toggle('btn-outline-accent', state.deskLockAll);
+}
+function toggleTrayFlyout() { document.getElementById('trayFlyout').classList.toggle('open'); }
+
+// ==================== ENGINE & MODALS ====================
+function toggleEnginePause() { state.enginePaused = !state.enginePaused; updateTelemetryUI(); renderStage(); showToast(state.enginePaused ? 'Engine paused (0% CPU · 0% GPU)' : 'Engine resumed'); }
+function toggleMasterWidgets() {
+  state.masterWidgets = !state.masterWidgets;
+  document.getElementById('masterWidgetsSwitch').classList.toggle('on', state.masterWidgets);
+  document.getElementById('trayWidgetsSwitch').classList.toggle('on', state.masterWidgets);
+  renderStage(); renderDesktopOverlayWidgets(); updateTelemetryUI();
+}
+function nextTrack() { state.trackIndex = (state.trackIndex + 1) % state.tracks.length; renderStage(); renderDesktopOverlayWidgets(); }
+
+function openImportModal() { document.getElementById('importModal').classList.add('open'); }
+function closeImportModal() { document.getElementById('importModal').classList.remove('open'); }
+function handleLocalImport(ev) {
+  const f = ev.target.files?.[0]; if (!f) return;
+  const id = 'local-' + Date.now();
+  state.wallpapers.unshift({ id, name: f.name.replace(/\.[^.]+$/, ''), type: 'STATIC', codec: 'OS WIC', res: 'Local', fps: 0, ram: 0.0, cpu: 0.0, gpu: 0.0, fav: true, img: URL.createObjectURL(f), accent: '#38BDF8', anim: 'none' });
+  state.selectedWpId = id; closeImportModal(); switchView('wallpapers'); showToast(`Imported ${f.name}`);
+}
+function importSampleWallpaper() {
+  const id = 'sample-' + Date.now();
+  state.wallpapers.unshift({ id, name: 'Glacier Caustics', type: 'SHADER', codec: 'HLSL Pixel', res: '3840×2160', fps: 60, ram: 17.5, cpu: 0.1, gpu: 0.8, fav: false, accent: '#38BDF8', anim: 'wave' });
+  state.selectedWpId = id; closeImportModal(); switchView('wallpapers');
+}
+function openSaveLayoutModal() { document.getElementById('saveLayoutModal').classList.add('open'); document.getElementById('newLayoutNameInput').focus(); }
+function closeSaveLayoutModal() { document.getElementById('saveLayoutModal').classList.remove('open'); }
+function confirmSaveLayout() {
+  const name = document.getElementById('newLayoutNameInput').value.trim() || 'Layout ' + (state.layouts.length + 1);
+  const id = 'custom-' + Date.now();
+  state.layouts.unshift({ id, name, monitors: state.monitorMode === 'independent' ? '2 Monitors' : 'All Displays', profile: state.profile, wp1: state.monitors[1].wpId, wp2: state.monitors[2].wpId, activeWidgets: state.widgets.filter(w => w.active).map(w => w.id) });
+  state.activeLayoutId = id; document.getElementById('stageLayoutName').textContent = name; document.getElementById('newLayoutNameInput').value = '';
+  closeSaveLayoutModal(); renderLayouts(); updateTelemetryUI(); showToast(`Saved ${name}`);
+}
+
+let toastTimer;
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+document.getElementById('telemetryBtn').addEventListener('click', (e) => { e.stopPropagation(); document.getElementById('telemetryPopover').classList.toggle('open'); });
+document.addEventListener('click', () => document.getElementById('telemetryPopover').classList.remove('open'));
+
+setInterval(() => {
+  const clk = document.getElementById('taskbarClock');
+  if (clk) clk.textContent = getNowTimeStr(false, true);
+  if (state.pomodoroRunning && state.pomodoroSec > 0) state.pomodoroSec--;
+  const m = calcMetrics(), j = state.enginePaused ? 0 : (Math.random() - 0.5) * 0.14;
+  state.spark.ram = [...state.spark.ram.slice(1), +(m.ram + j).toFixed(1)];
+  state.spark.cpu = [...state.spark.cpu.slice(1), Math.max(0, +(m.cpu + j * 0.4).toFixed(2))];
+  state.spark.gpu = [...state.spark.gpu.slice(1), Math.max(0, +(m.gpu + j * 0.5).toFixed(2))];
+  state.spark.wakes = [...state.spark.wakes.slice(1), m.wakes];
+  renderSparklines();
+  if (state.widgets.find(w => w.id === 'clock')?.showSeconds) {
+    if (state.view === 'stage') renderStage();
+    if (document.getElementById('desktopOverlay').classList.contains('open')) renderDesktopOverlayWidgets();
+  }
+}, 1000);
+
+renderThemeIcon();
+updateUpdateDots();
+renderStage();
+renderWallpapers();
+renderWidgetGallery();
+renderLayouts();
+renderPerformance();
+renderSettings();
+updateTelemetryUI();
+tickWallpapers();
+</script>
+</body>
+</html>
