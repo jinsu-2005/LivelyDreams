@@ -55,95 +55,105 @@ export struct UiMonitorRow {
     primary: bool,
 }
 
+export struct UiThemeCard {
+    id: string,
+    name: string,
+    subtitle: string,
+    author: string,
+    is-dark: bool,
+    is-custom: bool,
+    is-active: bool,
+    sw-canvas: color,
+    sw-card: color,
+    sw-accent: color,
+    sw-text: color,
+}
+
+export struct UiThemeRow {
+    has-0: bool,
+    t-0: UiThemeCard,
+    has-1: bool,
+    t-1: UiThemeCard,
+    has-2: bool,
+    t-2: UiThemeCard,
+}
+
+export struct UiDiscoverTheme {
+    id: string,
+    name: string,
+    subtitle: string,
+    author: string,
+    license: string,
+    is-installed: bool,
+    is-active: bool,
+    sw-canvas: color,
+    sw-card: color,
+    sw-accent: color,
+    sw-text: color,
+}
+
+export struct UiDiscoverThemeRow {
+    has-0: bool,
+    d-0: UiDiscoverTheme,
+    has-1: bool,
+    d-1: UiDiscoverTheme,
+    has-2: bool,
+    d-2: UiDiscoverTheme,
+}
+
+export struct UiDiscoverWallpaper {
+    id: string,
+    title: string,
+    author: string,
+    kind-label: string,
+    resolution: string,
+    size-label: string,
+    license: string,
+    is-installed: bool,
+    is-bundled: bool,
+    is-downloading: bool,
+    progress: float,
+    accent: color,
+}
+
+export struct UiDiscoverWallpaperRow {
+    has-0: bool,
+    w-0: UiDiscoverWallpaper,
+    has-1: bool,
+    w-1: UiDiscoverWallpaper,
+    has-2: bool,
+    w-2: UiDiscoverWallpaper,
+}
+
 global Theme {
-    in-out property <bool> dark: true;
-    /// 0=Default (Light/True Win11 Dark), 1=Midnight Blue, 2=OLED Black, 3=Nord Frost, 4=Synthwave Glass, 5=Emerald Slate
-    in-out property <int> preset: 0;
-    in-out property <float> surface-alpha: 0.92;
+    in-out property <bool> is-dark: true;
+    in-out property <bool> is-system-default: true;
     in-out property <color> accent: #38BDF8;
 
-    out property <bool> is-dark: preset != 0 || dark;
+    // Data-driven palette populated dynamically from ThemeDefinition (built-in + online JSON themes!)
+    in-out property <color> bg-canvas: #1C1C1C;
+    in-out property <color> bg-rail: #202020;
+    in-out property <color> bg-surface: #272727;
+    in-out property <color> bg-elevated: #313131;
+    in-out property <color> bg-hover: #3A3A3A;
+    in-out property <color> bg-popover: #2B2B2B;
+    in-out property <color> bg-modal: #242424;
+    in-out property <color> text-primary: #F5F5F5;
+    in-out property <color> text-secondary: #A3A3A3;
+    in-out property <color> text-muted: #7A7A7A;
 
-    out property <color> accent-ui: preset == 3
-        ? #88C0D0
-        : preset == 4
-            ? #F472B6
-            : preset == 5
-                ? #34D399
-                : is-dark
-                    ? accent
-                    : (accent == #38BDF8 ? #0067C0 : accent == #34D399 ? #059669 : accent == #FBBF24 ? #D97706 : accent.darker(0.18));
+    // User's selected Accent Color ALWAYS drives EVERY theme uniformly!
+    out property <color> accent-ui: is-dark
+        ? accent
+        : (accent == #38BDF8 ? #0067C0 : accent == #34D399 ? #059669 : accent == #FBBF24 ? #D97706 : accent.darker(0.18));
     out property <color> accent-soft: is-dark ? accent-ui.with-alpha(0.16) : accent-ui.with-alpha(0.12);
     out property <color> accent-border: is-dark ? accent-ui.with-alpha(0.55) : accent-ui.with-alpha(0.45);
     out property <color> brand-violet: is-dark ? #A78BFA : #7C3AED;
     out property <color> brand-coral: is-dark ? #FB7185 : #E11D48;
 
-    // Pro Windows 11 Neutral Charcoal Dark + Clean Light + 5 Curated Additional Themes
-    out property <color> bg-canvas: preset == 1 ? #0C101A
-        : preset == 2 ? #000000
-        : preset == 3 ? #242933
-        : preset == 4 ? #110B1F
-        : preset == 5 ? #091411
-        : dark ? #1C1C1C : #F3F3F3;
-
-    out property <color> bg-rail: (preset == 1 ? #111624
-        : preset == 2 ? #070709
-        : preset == 3 ? #2B303C
-        : preset == 4 ? #170F2B
-        : preset == 5 ? #0D1B17
-        : dark ? #202020 : #EBEBEB).with-alpha(clamp(surface-alpha + 0.04, 0.76, 1.0));
-
-    out property <color> bg-surface: (preset == 1 ? #161D2E
-        : preset == 2 ? #0E0E12
-        : preset == 3 ? #323947
-        : preset == 4 ? #1E1438
-        : preset == 5 ? #12231E
-        : dark ? #272727 : #FFFFFF).with-alpha(clamp(surface-alpha, 0.72, 1.0));
-
-    out property <color> bg-elevated: (preset == 1 ? #1E273C
-        : preset == 2 ? #16161C
-        : preset == 3 ? #3B4252
-        : preset == 4 ? #281B4A
-        : preset == 5 ? #182E27
-        : dark ? #313131 : #F7F7F8).with-alpha(clamp(surface-alpha + 0.03, 0.78, 1.0));
-
-    out property <color> bg-hover: preset == 1 ? #26324B
-        : preset == 2 ? #202028
-        : preset == 3 ? #434C5E
-        : preset == 4 ? #33225E
-        : preset == 5 ? #203C33
-        : dark ? #3A3A3A : #E8E8EB;
-
-    out property <color> bg-popover: preset == 1 ? #192235
-        : preset == 2 ? #101014
-        : preset == 3 ? #2E3440
-        : preset == 4 ? #1C1234
-        : preset == 5 ? #10201B
-        : dark ? #2B2B2B : #FFFFFF;
-
-    out property <color> bg-modal: preset == 1 ? #151D2F
-        : preset == 2 ? #0D0D11
-        : preset == 3 ? #2E3440
-        : preset == 4 ? #1A1130
-        : preset == 5 ? #0F1E1A
-        : dark ? #242424 : #FFFFFF;
-
     out property <color> border: is-dark ? #ffffff14 : #00000014;
     out property <color> border-subtle: is-dark ? #ffffff0a : #0000000b;
     out property <color> border-strong: is-dark ? #ffffff24 : #00000024;
-
-    out property <color> text-primary: preset == 3 ? #ECEFF4
-        : preset == 4 ? #FAF5FF
-        : preset == 5 ? #ECFDF5
-        : is-dark ? #F5F5F5 : #18181B;
-    out property <color> text-secondary: preset == 3 ? #B4BFD1
-        : preset == 4 ? #C4B5FD
-        : preset == 5 ? #99BEB0
-        : is-dark ? #A3A3A3 : #52525B;
-    out property <color> text-muted: preset == 3 ? #8391A8
-        : preset == 4 ? #9580C9
-        : preset == 5 ? #688D7F
-        : is-dark ? #7A7A7A : #71717A;
     out property <color> on-accent: is-dark ? #06131A : #FFFFFF;
 
     out property <color> eco: is-dark ? #34D399 : #059669;
@@ -580,88 +590,61 @@ component ThemePreviewCard inherits Rectangle {
     in property <color> sw-accent;
     in property <color> sw-text;
     in property <bool> selected: false;
+    in property <bool> removable: false;
     callback clicked();
+    callback remove-clicked();
 
-    height: 108px;
-    border-radius: 11px;
+    height: 86px;
+    border-radius: 10px;
     background: selected ? Theme.accent-soft : (ta.has-hover ? Theme.bg-hover : Theme.bg-surface);
     border-width: selected ? 2px : 1px;
     border-color: selected ? Theme.accent-ui : (ta.has-hover ? Theme.border-strong : Theme.border);
 
-    VerticalLayout {
-        padding: 10px;
-        spacing: 8px;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 
-        // Miniature window swatch preview
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+
         Rectangle {
-            height: 52px;
-            border-radius: 7px;
+            height: 40px;
+            border-radius: 6px;
             background: root.sw-canvas;
             border-width: 1px;
             border-color: #ffffff1c;
             clip: true;
 
-            Rectangle {
-                x: 0px;
-                y: 0px;
-                width: 34%;
-                height: 100%;
-                background: root.sw-card;
-            }
-            Rectangle {
-                x: 8px;
-                y: 12px;
-                width: 22%;
-                height: 5px;
-                border-radius: 2.5px;
-                background: root.sw-accent;
-            }
-            Rectangle {
-                x: 8px;
-                y: 23px;
-                width: 18%;
-                height: 4px;
-                border-radius: 2px;
-                background: root.sw-text.with-alpha(0.35);
-            }
-            Rectangle {
-                x: parent.width * 0.42;
-                y: 10px;
-                width: 50%;
-                height: 14px;
-                border-radius: 4px;
-                background: root.sw-card;
-            }
-            Rectangle {
-                x: parent.width * 0.42;
-                y: 29px;
-                width: 34%;
-                height: 13px;
-                border-radius: 4px;
-                background: root.sw-accent.with-alpha(0.3);
-                border-width: 1px;
-                border-color: root.sw-accent;
-            }
+            Rectangle { x: 0px; y: 0px; width: 32%; height: 100%; background: root.sw-card; }
+            Rectangle { x: 6px; y: 9px; width: 20%; height: 4px; border-radius: 2px; background: root.sw-accent; }
+            Rectangle { x: 6px; y: 18px; width: 16%; height: 3px; border-radius: 1.5px; background: root.sw-text.with-alpha(0.35); }
+            Rectangle { x: parent.width * 0.40; y: 7px; width: 52%; height: 11px; border-radius: 3px; background: root.sw-card; }
+            Rectangle { x: parent.width * 0.40; y: 22px; width: 34%; height: 11px; border-radius: 3px; background: root.sw-accent.with-alpha(0.3); border-width: 1px; border-color: root.sw-accent; }
         }
 
         HorizontalLayout {
             alignment: space-between;
+            spacing: 4px;
             VerticalLayout {
-                spacing: 1px;
-                Text { text: root.title; color: Theme.text-primary; font-size: 12px; font-weight: 600; overflow: elide; }
-                Text { text: root.subtitle; color: Theme.text-muted; font-size: 10px; overflow: elide; }
+                spacing: 0px;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                Text { text: root.title; color: Theme.text-primary; font-size: 11.5px; font-weight: 600; overflow: elide; }
+                Text { text: root.subtitle; color: Theme.text-muted; font-size: 9.5px; overflow: elide; }
             }
             if selected: Rectangle {
-                width: 18px;
-                height: 18px;
+                width: 16px;
+                height: 16px;
                 y: 4px;
-                border-radius: 9px;
+                border-radius: 8px;
                 background: Theme.accent-ui;
                 Path {
-                    width: 10px;
-                    height: 10px;
-                    x: 4px;
-                    y: 4px;
+                    width: 9px;
+                    height: 9px;
+                    x: 3.5px;
+                    y: 3.5px;
                     viewbox-x: 0;
                     viewbox-y: 0;
                     viewbox-width: 24;
@@ -672,12 +655,32 @@ component ThemePreviewCard inherits Rectangle {
                     fill: transparent;
                 }
             }
+            if removable && !selected: Rectangle {
+                width: 18px;
+                height: 18px;
+                y: 3px;
+                border-radius: 9px;
+                background: rm-ta.has-hover ? Theme.warn.with-alpha(0.24) : transparent;
+                Path {
+                    width: 9px;
+                    height: 9px;
+                    x: 4.5px;
+                    y: 4.5px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M18 6L6 18M6 6l12 12";
+                    stroke: rm-ta.has-hover ? Theme.warn : Theme.text-muted;
+                    stroke-width: 2.2px;
+                    fill: transparent;
+                }
+                rm-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.remove-clicked(); }
+                }
+            }
         }
-    }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -1310,18 +1313,26 @@ export component AppWindow inherits Window {
     min-height: 620px;
     background: Theme.bg-canvas;
 
-    // Theme, Glass & Icon State
-    // active-nav: 0 = Wallpapers, 1 = Settings, 2 = Themes, 3 = About
-    in-out property <bool> dark-theme <=> Theme.dark;
-    in-out property <int> theme-preset <=> Theme.preset;
-    in-out property <float> surface-alpha <=> Theme.surface-alpha;
-    in-out property <int> surface-opacity-pct: 92;
-    in-out property <int> backdrop-mode-index: 0; // 0=Mica, 1=Acrylic, 2=Mica Alt, 3=Solid
-    in-out property <int> app-icon-index: 0;      // 0=Aurora, 1=Ocean, 2=Emerald, 3=Sunset, 4=Synthwave, 5=Obsidian
+    // Data-Driven Theme & App Icon State
+    // active-nav: 0 = Wallpapers, 1 = Discover, 2 = Settings, 3 = Themes, 4 = About
+    in-out property <bool> dark-theme <=> Theme.is-dark;
+    in-out property <bool> is-system-default <=> Theme.is-system-default;
+    in-out property <string> active-theme-id: "true-dark";
+    in-out property <color> theme-bg-canvas <=> Theme.bg-canvas;
+    in-out property <color> theme-bg-rail <=> Theme.bg-rail;
+    in-out property <color> theme-bg-surface <=> Theme.bg-surface;
+    in-out property <color> theme-bg-elevated <=> Theme.bg-elevated;
+    in-out property <color> theme-bg-hover <=> Theme.bg-hover;
+    in-out property <color> theme-bg-popover <=> Theme.bg-popover;
+    in-out property <color> theme-bg-modal <=> Theme.bg-modal;
+    in-out property <color> theme-text-primary <=> Theme.text-primary;
+    in-out property <color> theme-text-secondary <=> Theme.text-secondary;
+    in-out property <color> theme-text-muted <=> Theme.text-muted;
+    in-out property <int> app-icon-index: 0;
     in-out property <color> accent-color <=> Theme.accent;
     in-out property <int> active-nav: 0;
     in-out property <bool> settings-expanded: false;
-    in-out property <int> settings-tab: 0;
+    in-out property <int> settings-tab: 0; // 0 = General & Power, 1 = Playback, 2 = Displays & Storage
     in-out property <string> app-version: "v0.4.0";
     in-out property <string> install-path: "";
     in-out property <string> active-wp-label: "";
@@ -1329,6 +1340,17 @@ export component AppWindow inherits Window {
     in-out property <bool> toast-is-error: false;
     in-out property <bool> toast-hovered: false;
     in-out property <string> competing-app: "";
+
+    // Themes Studio Model
+    in-out property <[UiThemeRow]> extra-theme-rows: [];
+
+    // Discover Gallery State (Wallpapers + Online App Themes)
+    in-out property <int> discover-tab: 0; // 0 = App Themes, 1 = Wallpapers
+    in-out property <string> discover-search: "";
+    in-out property <bool> discover-loading: false;
+    in-out property <bool> discover-live-synced: false;
+    in-out property <[UiDiscoverThemeRow]> discover-theme-rows: [];
+    in-out property <[UiDiscoverWallpaperRow]> discover-wallpaper-rows: [];
 
     // Top-of-window Library Migration Progress Banner (Async, never freezes UI!)
     in-out property <bool> library-move-busy: false;
@@ -1418,32 +1440,24 @@ export component AppWindow inherits Window {
     in-out property <float> import-progress: 0.0;
     in-out property <string> import-status: "";
 
-    // Settings — General
-    in-out property <bool> start-with-windows: false;
-    in-out property <bool> show-tray-icon: true;
-    in-out property <bool> exit-zero-mb: true;
-    in-out property <int> studio-renderer-index: 0;
-
-    // Settings — Performance
+    // Settings — General & Power (Zero placebo controls!)
+    in-out property <bool> start-with-windows: true;
     in-out property <int> fullscreen-action-index: 0; // 0=Pause, 1=Keep Running
     in-out property <int> focused-action-index: 1;    // 0=Keep Running, 1=Pause Maximized, 2=Pause
     in-out property <int> battery-action-index: 1;    // 0=Pause & Release, 1=Throttle 15 FPS, 2=Keep Playing
-    in-out property <int> video-res-cap-index: 0;     // 0=Match Display (1080p), 1=Eco (720p), 2=Original Native
     in-out property <int> global-fps-index: 2;        // 0=15, 1=24, 2=30, 3=60
-    in-out property <bool> hardware-video-decode: true;
 
-    // Settings — Wallpaper & Display & Storage
+    // Settings — Playback & Displays & Storage
     in-out property <int> default-fit-index: 0;
     in-out property <int> web-input-index: 0;         // 0=Mouse & Click, 1=Off
     in-out property <int> global-volume: 0;
-    in-out property <bool> web-disk-cache: false;
-    in-out property <bool> pause-on-lock: true;
     in-out property <int> monitor-mode-index: 0;
     in-out property <string> library-path: "";
     in-out property <bool> library-is-custom: false;
     in-out property <[string]> watched-folders: [];
 
     // About & Updates
+    in-out property <bool> about-diag-expanded: false;
     in-out property <string> github-repo: "jinsu-2005/LivelyDreams";
     in-out property <bool> update-available: false;
     in-out property <bool> update-checking: false;
@@ -1463,16 +1477,21 @@ export component AppWindow inherits Window {
     in-out property <length> picker-anchor-w: 204px;
     in-out property <length> picker-anchor-h: 34px;
 
-    // Callbacks — Global, Themes & Wallpapers
+    // Callbacks — Global, Themes, Discover & Wallpapers
     callback toggle-pause();
     callback stop-wallpaper();
     callback toggle-theme();
     callback select-theme-mode(bool);
-    callback select-theme-preset(int);
-    callback select-backdrop-mode(int);
-    callback update-surface-opacity(int);
+    callback select-theme-id(string);
+    callback delete-custom-theme(string);
     callback select-app-icon(int);
     callback select-accent(color);
+    callback refresh-discover();
+    callback set-discover-tab(int);
+    callback search-discover(string);
+    callback install-discover-theme(string);
+    callback download-discover-wallpaper(string);
+    callback apply-bundled-discover-wallpaper(string);
     callback dismiss-toast();
     callback set-toast-hovered(bool);
     callback cycle-active-monitor();
@@ -1507,14 +1526,8 @@ export component AppWindow inherits Window {
 
     // Callbacks — Settings & Storage
     callback toggle-start-windows(bool);
-    callback toggle-tray-icon(bool);
-    callback toggle-exit-zero-mb(bool);
-    callback toggle-hw-decode(bool);
     callback update-global-volume(int);
-    callback toggle-web-disk-cache(bool);
-    callback toggle-pause-lock(bool);
     callback reset-performance-defaults();
-    callback trim-memory();
     callback open-library-folder();
     callback move-library-folder();
     callback reset-library-folder();
@@ -1623,20 +1636,33 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // 1. Expandable Settings Tree (Expands directly inside the left sidebar!)
+                // 1. Online Discover (Wallpapers & App Themes)
+                NavButton {
+                    label: "Discover";
+                    icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z";
+                    selected: root.active-nav == 1;
+                    clicked => {
+                        root.picker-open = false;
+                        root.ctx-menu-open = false;
+                        root.active-nav = 1;
+                        root.refresh-discover();
+                    }
+                }
+
+                // 2. Expandable Settings Tree (3 clean zero-clutter sub-tabs!)
                 NavButton {
                     label: "Settings";
                     icon-path: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
-                    selected: root.active-nav == 1 && !root.settings-expanded;
+                    selected: root.active-nav == 2 && !root.settings-expanded;
                     expandable: true;
                     expanded: root.settings-expanded;
                     clicked => {
                         root.picker-open = false;
                         root.ctx-menu-open = false;
-                        if (root.active-nav == 1) {
+                        if (root.active-nav == 2) {
                             root.settings-expanded = !root.settings-expanded;
                         } else {
-                            root.active-nav = 1;
+                            root.active-nav = 2;
                             root.settings-expanded = true;
                         }
                     }
@@ -1648,69 +1674,59 @@ export component AppWindow inherits Window {
                     padding-bottom: 4px;
 
                     SubNavButton {
-                        label: "General";
-                        icon-path: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6";
-                        selected: root.active-nav == 1 && root.settings-tab == 0;
-                        clicked => {
-                            root.picker-open = false;
-                            root.active-nav = 1;
-                            root.settings-tab = 0;
-                        }
-                    }
-                    SubNavButton {
-                        label: "Performance";
+                        label: "General & Power";
                         icon-path: "M13 2L3 14h9l-1 8 10-12h-9l1-8z";
-                        selected: root.active-nav == 1 && root.settings-tab == 1;
+                        selected: root.active-nav == 2 && root.settings-tab == 0;
                         clicked => {
                             root.picker-open = false;
-                            root.active-nav = 1;
-                            root.settings-tab = 1;
+                            root.active-nav = 2;
+                            root.settings-tab = 0;
                         }
                     }
                     SubNavButton {
                         label: "Playback";
                         icon-path: "M5 3l14 9-14 9V3z";
-                        selected: root.active-nav == 1 && root.settings-tab == 2;
+                        selected: root.active-nav == 2 && root.settings-tab == 1;
                         clicked => {
                             root.picker-open = false;
-                            root.active-nav = 1;
-                            root.settings-tab = 2;
+                            root.active-nav = 2;
+                            root.settings-tab = 1;
                         }
                     }
                     SubNavButton {
                         label: "Displays & Storage";
                         icon-path: "M2 4h20v14H2z M8 21h8 M12 18v3";
-                        selected: root.active-nav == 1 && root.settings-tab == 3;
+                        selected: root.active-nav == 2 && root.settings-tab == 2;
                         clicked => {
                             root.picker-open = false;
-                            root.active-nav = 1;
-                            root.settings-tab = 3;
+                            root.active-nav = 2;
+                            root.settings-tab = 2;
                         }
                     }
                 }
 
-                // 2. Themes Studio (Right below Settings!)
+                // 3. Themes Studio (Right below Settings!)
                 NavButton {
                     label: "Themes";
                     icon-path: "M12 2a10 10 0 1 0 0 20 2 2 0 0 0 2-2v-1a2 2 0 0 1 2-2h1a5 5 0 0 0 5-5A10 10 0 0 0 12 2z M7.5 10.5a1 1 0 1 0 0-.01 M10.5 7.5a1 1 0 1 0 0-.01 M15.5 7.5a1 1 0 1 0 0-.01";
-                    selected: root.active-nav == 2;
-                    clicked => {
-                        root.picker-open = false;
-                        root.ctx-menu-open = false;
-                        root.active-nav = 2;
-                    }
-                }
-
-                // 3. About
-                NavButton {
-                    label: "About";
-                    icon-path: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01";
                     selected: root.active-nav == 3;
-                    show-dot: root.update-available && !root.is-store-build;
                     clicked => {
                         root.picker-open = false;
                         root.ctx-menu-open = false;
                         root.active-nav = 3;
+                    }
+                }
+
+                // 4. About
+                NavButton {
+                    label: "About";
+                    icon-path: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01";
+                    selected: root.active-nav == 4;
+                    show-dot: root.update-available && !root.is-store-build;
+                    clicked => {
+                        root.picker-open = false;
+                        root.ctx-menu-open = false;
+                        root.active-nav = 4;
                     }
                 }
 
@@ -1784,9 +1800,9 @@ export component AppWindow inherits Window {
                         clicked => {
                             root.picker-open = false;
                             root.ctx-menu-open = false;
-                            root.active-nav = 1;
+                            root.active-nav = 2;
                             root.settings-expanded = true;
-                            root.settings-tab = 1;
+                            root.settings-tab = 0;
                         }
                     }
                 }
@@ -1870,13 +1886,14 @@ export component AppWindow inherits Window {
                             text: root.active-nav == 0
                                 ? "Wallpapers"
                                 : root.active-nav == 1
-                                    ? (root.settings-tab == 0 ? "General"
-                                        : root.settings-tab == 1 ? "Performance"
-                                        : root.settings-tab == 2 ? "Playback"
-                                        : "Displays & Storage")
+                                    ? "Discover"
                                     : root.active-nav == 2
-                                        ? "Themes"
-                                        : "About";
+                                        ? (root.settings-tab == 0 ? "General & Power"
+                                            : root.settings-tab == 1 ? "Playback"
+                                            : "Displays & Storage")
+                                        : root.active-nav == 3
+                                            ? "Themes"
+                                            : "About";
                             color: Theme.text-primary;
                             font-size: 19px;
                             font-weight: 700;
@@ -1984,13 +2001,13 @@ export component AppWindow inherits Window {
                         if root.has-active-live-wp: TooltipIconButton {
                             y: 13px;
                             tooltip: "Clear Wallpaper";
-                            tooltip-left: root.theme-preset != 0;
+                            tooltip-left: !root.is-system-default;
                             path-data: "M5 5h14v14H5z";
                             clicked => { root.stop-wallpaper(); }
                         }
 
-                        // Automatically hidden when any Additional Theme (preset != 0) is active!
-                        if root.theme-preset == 0: TooltipIconButton {
+                        // Automatically hidden when any Additional / Custom Theme is active!
+                        if root.is-system-default: TooltipIconButton {
                             y: 13px;
                             tooltip: root.dark-theme ? "Switch to Light Mode" : "Switch to Dark Mode";
                             tooltip-left: true;
@@ -2101,9 +2118,9 @@ export component AppWindow inherits Window {
                             if root.wp-total-count == 0: ActionButton {
                                 label: "Storage Settings";
                                 clicked => {
-                                    root.active-nav = 1;
+                                    root.active-nav = 2;
                                     root.settings-expanded = true;
-                                    root.settings-tab = 3;
+                                    root.settings-tab = 2;
                                 }
                             }
                             if root.wp-total-count > 0: ActionButton {
@@ -2188,8 +2205,484 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ==================== VIEW 1: SETTINGS (SIDEBAR-DRIVEN, ZERO-CAPTION FLUENT CARDS) ====================
+            // ==================== VIEW 1: ONLINE DISCOVER (APP THEMES & WALLPAPERS) ====================
             if root.active-nav == 1: VerticalLayout {
+                vertical-stretch: 1;
+                min-height: 0px;
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-bottom: 16px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        FilterChip { label: "App Themes"; selected: root.discover-tab == 0; clicked => { root.set-discover-tab(0); } }
+                        FilterChip { label: "Wallpapers"; selected: root.discover-tab == 1; clicked => { root.set-discover-tab(1); } }
+                        Rectangle {
+                            height: 24px;
+                            y: 3px;
+                            border-radius: 12px;
+                            background: root.discover-live-synced ? Theme.eco.with-alpha(0.14) : Theme.bg-surface;
+                            border-width: 1px;
+                            border-color: root.discover-live-synced ? Theme.eco.with-alpha(0.45) : Theme.border;
+                            HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 9px;
+                                spacing: 5px;
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    y: 9px;
+                                    border-radius: 3px;
+                                    background: root.discover-live-synced ? Theme.eco : Theme.accent-ui;
+                                }
+                                Text {
+                                    text: root.discover-loading
+                                        ? "Syncing..."
+                                        : (root.discover-live-synced ? "Live Gallery" : "Starter Catalog");
+                                    color: root.discover-live-synced ? Theme.eco : Theme.text-secondary;
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            width: 190px;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: Theme.bg-surface;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                            LineEdit {
+                                width: 100%;
+                                height: 100%;
+                                placeholder-text: "Search gallery...";
+                                text <=> root.discover-search;
+                                edited(txt) => { root.search-discover(txt); }
+                            }
+                        }
+                        TooltipIconButton {
+                            tooltip: "Sync Gallery Catalog";
+                            path-data: "M23 4v6h-6 M1 20v-6h6 M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15";
+                            clicked => { root.refresh-discover(); }
+                        }
+                        ActionButton {
+                            label: "Submit";
+                            active-outline: true;
+                            clicked => { root.open-url("https://github.com/jinsu-2005/LivelyDreams-Gallery/issues/new/choose"); }
+                        }
+                    }
+                }
+
+                // DISCOVER SUB-TAB 0: INSTALLABLE ONLINE APP THEMES
+                if root.discover-tab == 0: ScrollView {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 12px;
+                        padding-right: 6px;
+                        padding-bottom: 18px;
+
+                        for row in root.discover-theme-rows: HorizontalLayout {
+                            spacing: 12px;
+
+                            if row.has-0: Rectangle {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                height: 146px;
+                                border-radius: 12px;
+                                background: Theme.bg-surface;
+                                border-width: row.d-0.is-active ? 2px : 1px;
+                                border-color: row.d-0.is-active ? Theme.accent-ui : Theme.border;
+                                VerticalLayout {
+                                    padding: 11px;
+                                    spacing: 8px;
+                                    Rectangle {
+                                        height: 56px;
+                                        border-radius: 8px;
+                                        background: row.d-0.sw-canvas;
+                                        border-width: 1px;
+                                        border-color: #ffffff1f;
+                                        clip: true;
+                                        Rectangle { x: 0px; y: 0px; width: 32%; height: 100%; background: row.d-0.sw-card; }
+                                        Rectangle { x: 9px; y: 12px; width: 20%; height: 5px; border-radius: 2.5px; background: row.d-0.sw-accent; }
+                                        Rectangle { x: 9px; y: 24px; width: 16%; height: 4px; border-radius: 2px; background: row.d-0.sw-text.with-alpha(0.35); }
+                                        Rectangle { x: parent.width * 0.40; y: 10px; width: 52%; height: 15px; border-radius: 4px; background: row.d-0.sw-card; }
+                                        Rectangle { x: parent.width * 0.40; y: 31px; width: 36%; height: 14px; border-radius: 4px; background: row.d-0.sw-accent.with-alpha(0.32); border-width: 1px; border-color: row.d-0.sw-accent; }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 1px;
+                                            Text { text: row.d-0.name; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; }
+                                            Text { text: row.d-0.subtitle + " · " + row.d-0.author; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
+                                        }
+                                        ActionButton {
+                                            y: 2px;
+                                            label: row.d-0.is-active ? "Active" : (row.d-0.is-installed ? "Apply" : "Install");
+                                            primary: !row.d-0.is-installed;
+                                            active-outline: row.d-0.is-installed && !row.d-0.is-active;
+                                            clicked => {
+                                                if (row.d-0.is-installed) {
+                                                    root.select-theme-id(row.d-0.id);
+                                                } else {
+                                                    root.install-discover-theme(row.d-0.id);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !row.has-0: Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
+
+                            if row.has-1: Rectangle {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                height: 146px;
+                                border-radius: 12px;
+                                background: Theme.bg-surface;
+                                border-width: row.d-1.is-active ? 2px : 1px;
+                                border-color: row.d-1.is-active ? Theme.accent-ui : Theme.border;
+                                VerticalLayout {
+                                    padding: 11px;
+                                    spacing: 8px;
+                                    Rectangle {
+                                        height: 56px;
+                                        border-radius: 8px;
+                                        background: row.d-1.sw-canvas;
+                                        border-width: 1px;
+                                        border-color: #ffffff1f;
+                                        clip: true;
+                                        Rectangle { x: 0px; y: 0px; width: 32%; height: 100%; background: row.d-1.sw-card; }
+                                        Rectangle { x: 9px; y: 12px; width: 20%; height: 5px; border-radius: 2.5px; background: row.d-1.sw-accent; }
+                                        Rectangle { x: 9px; y: 24px; width: 16%; height: 4px; border-radius: 2px; background: row.d-1.sw-text.with-alpha(0.35); }
+                                        Rectangle { x: parent.width * 0.40; y: 10px; width: 52%; height: 15px; border-radius: 4px; background: row.d-1.sw-card; }
+                                        Rectangle { x: parent.width * 0.40; y: 31px; width: 36%; height: 14px; border-radius: 4px; background: row.d-1.sw-accent.with-alpha(0.32); border-width: 1px; border-color: row.d-1.sw-accent; }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 1px;
+                                            Text { text: row.d-1.name; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; }
+                                            Text { text: row.d-1.subtitle + " · " + row.d-1.author; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
+                                        }
+                                        ActionButton {
+                                            y: 2px;
+                                            label: row.d-1.is-active ? "Active" : (row.d-1.is-installed ? "Apply" : "Install");
+                                            primary: !row.d-1.is-installed;
+                                            active-outline: row.d-1.is-installed && !row.d-1.is-active;
+                                            clicked => {
+                                                if (row.d-1.is-installed) {
+                                                    root.select-theme-id(row.d-1.id);
+                                                } else {
+                                                    root.install-discover-theme(row.d-1.id);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !row.has-1: Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
+
+                            if row.has-2: Rectangle {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                height: 146px;
+                                border-radius: 12px;
+                                background: Theme.bg-surface;
+                                border-width: row.d-2.is-active ? 2px : 1px;
+                                border-color: row.d-2.is-active ? Theme.accent-ui : Theme.border;
+                                VerticalLayout {
+                                    padding: 11px;
+                                    spacing: 8px;
+                                    Rectangle {
+                                        height: 56px;
+                                        border-radius: 8px;
+                                        background: row.d-2.sw-canvas;
+                                        border-width: 1px;
+                                        border-color: #ffffff1f;
+                                        clip: true;
+                                        Rectangle { x: 0px; y: 0px; width: 32%; height: 100%; background: row.d-2.sw-card; }
+                                        Rectangle { x: 9px; y: 12px; width: 20%; height: 5px; border-radius: 2.5px; background: row.d-2.sw-accent; }
+                                        Rectangle { x: 9px; y: 24px; width: 16%; height: 4px; border-radius: 2px; background: row.d-2.sw-text.with-alpha(0.35); }
+                                        Rectangle { x: parent.width * 0.40; y: 10px; width: 52%; height: 15px; border-radius: 4px; background: row.d-2.sw-card; }
+                                        Rectangle { x: parent.width * 0.40; y: 31px; width: 36%; height: 14px; border-radius: 4px; background: row.d-2.sw-accent.with-alpha(0.32); border-width: 1px; border-color: row.d-2.sw-accent; }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 1px;
+                                            Text { text: row.d-2.name; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; }
+                                            Text { text: row.d-2.subtitle + " · " + row.d-2.author; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
+                                        }
+                                        ActionButton {
+                                            y: 2px;
+                                            label: row.d-2.is-active ? "Active" : (row.d-2.is-installed ? "Apply" : "Install");
+                                            primary: !row.d-2.is-installed;
+                                            active-outline: row.d-2.is-installed && !row.d-2.is-active;
+                                            clicked => {
+                                                if (row.d-2.is-installed) {
+                                                    root.select-theme-id(row.d-2.id);
+                                                } else {
+                                                    root.install-discover-theme(row.d-2.id);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !row.has-2: Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
+                        }
+                    }
+                }
+
+                // DISCOVER SUB-TAB 1: COMMUNITY WALLPAPERS
+                if root.discover-tab == 1: ScrollView {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 12px;
+                        padding-right: 6px;
+                        padding-bottom: 18px;
+
+                        for row in root.discover-wallpaper-rows: HorizontalLayout {
+                            spacing: 12px;
+
+                            if row.has-0: Rectangle {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                height: 158px;
+                                border-radius: 12px;
+                                background: Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                clip: true;
+                                VerticalLayout {
+                                    Rectangle {
+                                        height: 82px;
+                                        background: @linear-gradient(135deg, row.w-0.accent.darker(0.62) 0%, row.w-0.accent.darker(0.18) 65%, Theme.bg-elevated 100%);
+                                        HorizontalLayout {
+                                            padding: 10px;
+                                            alignment: space-between;
+                                            Rectangle {
+                                                height: 22px;
+                                                border-radius: 11px;
+                                                background: #080d18c4;
+                                                HorizontalLayout {
+                                                    padding-left: 8px; padding-right: 8px;
+                                                    Text { text: row.w-0.kind-label; color: #F8FAFC; font-size: 9.5px; font-weight: 700; vertical-alignment: center; }
+                                                }
+                                            }
+                                            Rectangle {
+                                                height: 22px;
+                                                border-radius: 11px;
+                                                background: #080d18c4;
+                                                HorizontalLayout {
+                                                    padding-left: 8px; padding-right: 8px;
+                                                    Text { text: row.w-0.license; color: #CBD5E1; font-size: 9.5px; font-weight: 600; vertical-alignment: center; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            spacing: 8px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1; min-width: 0px; spacing: 1px;
+                                                Text { text: row.w-0.title; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; }
+                                                Text { text: row.w-0.author + " · " + row.w-0.resolution + " · " + row.w-0.size-label; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
+                                            }
+                                            ActionButton {
+                                                y: 2px;
+                                                label: row.w-0.is-downloading ? (round(row.w-0.progress * 100) + "%") : (row.w-0.is-installed ? "In Library" : (row.w-0.is-bundled ? "Apply" : "Download"));
+                                                primary: !row.w-0.is-installed && !row.w-0.is-downloading;
+                                                active-outline: row.w-0.is-installed;
+                                                clicked => {
+                                                    if (row.w-0.is-bundled || row.w-0.is-installed) {
+                                                        root.apply-bundled-discover-wallpaper(row.w-0.id);
+                                                    } else if (!row.w-0.is-downloading) {
+                                                        root.download-discover-wallpaper(row.w-0.id);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if row.w-0.is-downloading: Rectangle {
+                                            height: 4px; border-radius: 2px; background: Theme.bg-elevated;
+                                            Rectangle { width: parent.width * clamp(row.w-0.progress, 0.05, 1.0); height: 100%; border-radius: 2px; background: Theme.accent-ui; }
+                                        }
+                                    }
+                                }
+                            }
+                            if !row.has-0: Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
+
+                            if row.has-1: Rectangle {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                height: 158px;
+                                border-radius: 12px;
+                                background: Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                clip: true;
+                                VerticalLayout {
+                                    Rectangle {
+                                        height: 82px;
+                                        background: @linear-gradient(135deg, row.w-1.accent.darker(0.62) 0%, row.w-1.accent.darker(0.18) 65%, Theme.bg-elevated 100%);
+                                        HorizontalLayout {
+                                            padding: 10px;
+                                            alignment: space-between;
+                                            Rectangle {
+                                                height: 22px;
+                                                border-radius: 11px;
+                                                background: #080d18c4;
+                                                HorizontalLayout {
+                                                    padding-left: 8px; padding-right: 8px;
+                                                    Text { text: row.w-1.kind-label; color: #F8FAFC; font-size: 9.5px; font-weight: 700; vertical-alignment: center; }
+                                                }
+                                            }
+                                            Rectangle {
+                                                height: 22px;
+                                                border-radius: 11px;
+                                                background: #080d18c4;
+                                                HorizontalLayout {
+                                                    padding-left: 8px; padding-right: 8px;
+                                                    Text { text: row.w-1.license; color: #CBD5E1; font-size: 9.5px; font-weight: 600; vertical-alignment: center; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            spacing: 8px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1; min-width: 0px; spacing: 1px;
+                                                Text { text: row.w-1.title; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; }
+                                                Text { text: row.w-1.author + " · " + row.w-1.resolution + " · " + row.w-1.size-label; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
+                                            }
+                                            ActionButton {
+                                                y: 2px;
+                                                label: row.w-1.is-downloading ? (round(row.w-1.progress * 100) + "%") : (row.w-1.is-installed ? "In Library" : (row.w-1.is-bundled ? "Apply" : "Download"));
+                                                primary: !row.w-1.is-installed && !row.w-1.is-downloading;
+                                                active-outline: row.w-1.is-installed;
+                                                clicked => {
+                                                    if (row.w-1.is-bundled || row.w-1.is-installed) {
+                                                        root.apply-bundled-discover-wallpaper(row.w-1.id);
+                                                    } else if (!row.w-1.is-downloading) {
+                                                        root.download-discover-wallpaper(row.w-1.id);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if row.w-1.is-downloading: Rectangle {
+                                            height: 4px; border-radius: 2px; background: Theme.bg-elevated;
+                                            Rectangle { width: parent.width * clamp(row.w-1.progress, 0.05, 1.0); height: 100%; border-radius: 2px; background: Theme.accent-ui; }
+                                        }
+                                    }
+                                }
+                            }
+                            if !row.has-1: Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
+
+                            if row.has-2: Rectangle {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                height: 158px;
+                                border-radius: 12px;
+                                background: Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                clip: true;
+                                VerticalLayout {
+                                    Rectangle {
+                                        height: 82px;
+                                        background: @linear-gradient(135deg, row.w-2.accent.darker(0.62) 0%, row.w-2.accent.darker(0.18) 65%, Theme.bg-elevated 100%);
+                                        HorizontalLayout {
+                                            padding: 10px;
+                                            alignment: space-between;
+                                            Rectangle {
+                                                height: 22px;
+                                                border-radius: 11px;
+                                                background: #080d18c4;
+                                                HorizontalLayout {
+                                                    padding-left: 8px; padding-right: 8px;
+                                                    Text { text: row.w-2.kind-label; color: #F8FAFC; font-size: 9.5px; font-weight: 700; vertical-alignment: center; }
+                                                }
+                                            }
+                                            Rectangle {
+                                                height: 22px;
+                                                border-radius: 11px;
+                                                background: #080d18c4;
+                                                HorizontalLayout {
+                                                    padding-left: 8px; padding-right: 8px;
+                                                    Text { text: row.w-2.license; color: #CBD5E1; font-size: 9.5px; font-weight: 600; vertical-alignment: center; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            spacing: 8px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1; min-width: 0px; spacing: 1px;
+                                                Text { text: row.w-2.title; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; }
+                                                Text { text: row.w-2.author + " · " + row.w-2.resolution + " · " + row.w-2.size-label; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
+                                            }
+                                            ActionButton {
+                                                y: 2px;
+                                                label: row.w-2.is-downloading ? (round(row.w-2.progress * 100) + "%") : (row.w-2.is-installed ? "In Library" : (row.w-2.is-bundled ? "Apply" : "Download"));
+                                                primary: !row.w-2.is-installed && !row.w-2.is-downloading;
+                                                active-outline: row.w-2.is-installed;
+                                                clicked => {
+                                                    if (row.w-2.is-bundled || row.w-2.is-installed) {
+                                                        root.apply-bundled-discover-wallpaper(row.w-2.id);
+                                                    } else if (!row.w-2.is-downloading) {
+                                                        root.download-discover-wallpaper(row.w-2.id);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if row.w-2.is-downloading: Rectangle {
+                                            height: 4px; border-radius: 2px; background: Theme.bg-elevated;
+                                            Rectangle { width: parent.width * clamp(row.w-2.progress, 0.05, 1.0); height: 100%; border-radius: 2px; background: Theme.accent-ui; }
+                                        }
+                                    }
+                                }
+                            }
+                            if !row.has-2: Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
+                        }
+                    }
+                }
+            }
+
+            // ==================== VIEW 2: SETTINGS (STREAMLINED, ZERO PLACEBO CONTROLS) ====================
+            if root.active-nav == 2: VerticalLayout {
                 vertical-stretch: 1;
                 min-height: 0px;
                 padding-left: 24px;
@@ -2206,66 +2699,25 @@ export component AppWindow inherits Window {
                         padding-right: 8px;
                         padding-bottom: 24px;
 
-                        // TAB 0: GENERAL
+                        // TAB 0: GENERAL & POWER
                         if root.settings-tab == 0: VerticalLayout {
                             alignment: start;
                             spacing: 8px;
 
-                            SettingGroupHeader { title: "System & Startup"; }
+                            SettingGroupHeader {
+                                title: "Startup & Power";
+                                ActionButton {
+                                    label: "Reset Defaults";
+                                    clicked => { root.reset-performance-defaults(); }
+                                }
+                            }
 
                             SettingCard {
-                                label: "Launch Engine on Windows Sign-In";
+                                label: "Start with Windows";
                                 icon-path: "M5 3l14 9-14 9V3z";
                                 ToggleSwitch {
                                     checked <=> root.start-with-windows;
                                     toggled(v) => { root.toggle-start-windows(v); }
-                                }
-                            }
-
-                            SettingCard {
-                                label: "Show System Tray Icon";
-                                icon-path: "M4 6h16v12H4z M4 14h16";
-                                ToggleSwitch {
-                                    checked <=> root.show-tray-icon;
-                                    toggled(v) => { root.toggle-tray-icon(v); }
-                                }
-                            }
-
-                            SettingCard {
-                                label: "Exit Studio to 0 MB RAM on Close";
-                                icon-path: "M18.36 6.64a9 9 0 1 1-12.73 0 M12 2v10";
-                                ToggleSwitch {
-                                    checked <=> root.exit-zero-mb;
-                                    toggled(v) => { root.toggle-exit-zero-mb(v); }
-                                }
-                            }
-
-                            SettingGroupHeader { title: "Personalization Shortcut"; }
-
-                            SettingCard {
-                                label: "Themes, Glass Transparency & App Icon";
-                                icon-path: "M12 2a10 10 0 1 0 0 20 2 2 0 0 0 2-2v-1a2 2 0 0 1 2-2h1a5 5 0 0 0 5-5A10 10 0 0 0 12 2z";
-                                ActionButton {
-                                    label: "Open Themes Studio";
-                                    active-outline: true;
-                                    clicked => {
-                                        root.picker-open = false;
-                                        root.active-nav = 2;
-                                    }
-                                }
-                            }
-                        }
-
-                        // TAB 1: PERFORMANCE
-                        if root.settings-tab == 1: VerticalLayout {
-                            alignment: start;
-                            spacing: 8px;
-
-                            SettingGroupHeader {
-                                title: "Auto-Pause & Power";
-                                ActionButton {
-                                    label: "Reset Defaults";
-                                    clicked => { root.reset-performance-defaults(); }
                                 }
                             }
 
@@ -2311,22 +2763,6 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            SettingGroupHeader { title: "Decoding & Frame Pacing"; }
-
-                            SettingCard {
-                                label: "Video Resolution Cap";
-                                icon-path: "M2 6h20v12H2z M10 10l5 2-5 2z";
-                                FluentDropdown {
-                                    value-label: root.video-res-cap-index == 0 ? "Match Display (1080p)" : root.video-res-cap-index == 1 ? "Eco (720p)" : "Original Native";
-                                    is-open: root.picker-open && root.picker-target == "video-res-cap";
-                                    open-picker(ax, ay, aw, ah) => {
-                                        root.open-dropdown-at("video-res-cap", "Video Resolution Cap", [
-                                            "Match Display (1080p)", "Eco (720p)", "Original Native"
-                                        ], root.video-res-cap-index, ax, ay, aw, ah);
-                                    }
-                                }
-                            }
-
                             SettingCard {
                                 label: "Global FPS Limit";
                                 icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M12 6v6l4 2";
@@ -2341,30 +2777,7 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            SettingCard {
-                                label: "Hardware Video Decoding (DXVA)";
-                                icon-path: "M4 7h16v10H4z M9 11h6";
-                                ToggleSwitch {
-                                    checked <=> root.hardware-video-decode;
-                                    toggled(v) => { root.toggle-hw-decode(v); }
-                                }
-                            }
-
-                            SettingCard {
-                                label: "Studio Window Rendering";
-                                icon-path: "M4 4h16v16H4z M9 9h6v6H9z";
-                                FluentDropdown {
-                                    value-label: root.studio-renderer-index == 0 ? "Adaptive (0% GPU)" : root.studio-renderer-index == 1 ? "Software (0% GPU)" : "Hardware GPU";
-                                    is-open: root.picker-open && root.picker-target == "studio-renderer";
-                                    open-picker(ax, ay, aw, ah) => {
-                                        root.open-dropdown-at("studio-renderer", "Studio Window Rendering", [
-                                            "Adaptive (0% GPU)", "Software (0% GPU)", "Hardware GPU"
-                                        ], root.studio-renderer-index, ax, ay, aw, ah);
-                                    }
-                                }
-                            }
-
-                            // Collapsible Live Resource & Component Monitor
+                            // Collapsible Live Resource & Component Monitor (Total Engine + WebHelper RAM!)
                             Rectangle {
                                 border-radius: 10px;
                                 background: Theme.bg-surface;
@@ -2394,14 +2807,10 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                         }
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            ActionButton { label: "Trim RAM"; clicked => { root.trim-memory(); } }
-                                            ActionButton {
-                                                label: root.perf-monitor-expanded ? "Hide" : "Show";
-                                                subtle: true;
-                                                clicked => { root.perf-monitor-expanded = !root.perf-monitor-expanded; }
-                                            }
+                                        ActionButton {
+                                            label: root.perf-monitor-expanded ? "Hide" : "Show";
+                                            subtle: true;
+                                            clicked => { root.perf-monitor-expanded = !root.perf-monitor-expanded; }
                                         }
                                     }
 
@@ -2411,7 +2820,7 @@ export component AppWindow inherits Window {
                                         HorizontalLayout {
                                             spacing: 8px;
                                             for stat in [
-                                                { title: "Private RAM", val: root.ram-private-label, col: Theme.eco },
+                                                { title: "Total RAM", val: root.ram-private-label, col: Theme.eco },
                                                 { title: "Engine CPU", val: root.cpu-label, col: Theme.accent-ui },
                                                 { title: "Engine GPU", val: root.gpu-label, col: Theme.brand-violet },
                                                 { title: "System GPU", val: root.sys-gpu-label, col: Theme.text-primary },
@@ -2450,8 +2859,8 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // TAB 2: PLAYBACK
-                        if root.settings-tab == 2: VerticalLayout {
+                        // TAB 1: PLAYBACK
+                        if root.settings-tab == 1: VerticalLayout {
                             alignment: start;
                             spacing: 8px;
 
@@ -2497,7 +2906,7 @@ export component AppWindow inherits Window {
                                     padding-bottom: 10px;
                                     StudioSlider {
                                         label: "Global Master Volume";
-                                        value-text: root.global-volume == 0 ? "Muted" : (root.global-volume + "%");
+                                        value-text: root.global-volume == 0 ? "Muted (0 MB audio)" : (root.global-volume + "% · Video & Web");
                                         minimum: 0;
                                         maximum: 100;
                                         value: root.global-volume;
@@ -2508,28 +2917,10 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-
-                            SettingCard {
-                                label: "WebView2 Disk Cache";
-                                icon-path: "M4 6h16v12H4z M8 10h8";
-                                ToggleSwitch {
-                                    checked <=> root.web-disk-cache;
-                                    toggled(v) => { root.toggle-web-disk-cache(v); }
-                                }
-                            }
-
-                            SettingCard {
-                                label: "Pause on Screen Lock";
-                                icon-path: "M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4";
-                                ToggleSwitch {
-                                    checked <=> root.pause-on-lock;
-                                    toggled(v) => { root.toggle-pause-lock(v); }
-                                }
-                            }
                         }
 
-                        // TAB 3: DISPLAYS & STORAGE
-                        if root.settings-tab == 3: VerticalLayout {
+                        // TAB 2: DISPLAYS & STORAGE
+                        if root.settings-tab == 2: VerticalLayout {
                             alignment: start;
                             spacing: 8px;
 
@@ -2648,132 +3039,123 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ==================== VIEW 2: THEMES STUDIO (GLASS, ADDITIONAL THEMES & CUSTOM ICONS) ====================
-            if root.active-nav == 2: VerticalLayout {
+            // ==================== VIEW 3: SIMPLIFIED SINGLE-SCREEN THEMES STUDIO ====================
+            if root.active-nav == 3: VerticalLayout {
                 vertical-stretch: 1;
                 min-height: 0px;
                 padding-left: 24px;
                 padding-right: 24px;
-                padding-bottom: 18px;
+                padding-bottom: 16px;
 
                 ScrollView {
                     vertical-stretch: 1;
                     min-height: 0px;
                     VerticalLayout {
                         alignment: start;
-                        spacing: 12px;
+                        spacing: 10px;
                         padding-right: 8px;
-                        padding-bottom: 24px;
+                        padding-bottom: 18px;
 
-                        SettingGroupHeader { title: "Default System Themes"; }
+                        SettingGroupHeader { title: "System Themes"; }
 
                         HorizontalLayout {
-                            spacing: 12px;
+                            spacing: 10px;
                             ThemePreviewCard {
                                 horizontal-stretch: 1;
                                 preferred-width: 1px;
                                 title: "True Dark";
-                                subtitle: "Windows 11 Neutral Charcoal";
+                                subtitle: "Windows 11 Charcoal";
                                 sw-canvas: #1C1C1C;
                                 sw-card: #282828;
                                 sw-accent: root.accent-color;
                                 sw-text: #F5F5F5;
-                                selected: root.theme-preset == 0 && root.dark-theme;
-                                clicked => { root.select-theme-mode(true); }
+                                selected: root.active-theme-id == "true-dark";
+                                clicked => { root.select-theme-id("true-dark"); }
                             }
                             ThemePreviewCard {
                                 horizontal-stretch: 1;
                                 preferred-width: 1px;
                                 title: "Clean Light";
-                                subtitle: "Windows 11 Neutral Light";
+                                subtitle: "Windows 11 Light";
                                 sw-canvas: #F3F3F3;
                                 sw-card: #FFFFFF;
-                                sw-accent: #0067C0;
-                                sw-text: #18181B;
-                                selected: root.theme-preset == 0 && !root.dark-theme;
-                                clicked => { root.select-theme-mode(false); }
-                            }
-                        }
-
-                        SettingGroupHeader { title: "Additional Themes"; }
-
-                        HorizontalLayout {
-                            spacing: 10px;
-                            ThemePreviewCard {
-                                horizontal-stretch: 1;
-                                preferred-width: 1px;
-                                title: "Midnight Blue";
-                                subtitle: "Deep Navy Slate";
-                                sw-canvas: #0C101A;
-                                sw-card: #161D2E;
-                                sw-accent: #38BDF8;
-                                sw-text: #F1F5F9;
-                                selected: root.theme-preset == 1;
-                                clicked => { root.select-theme-preset(1); }
-                            }
-                            ThemePreviewCard {
-                                horizontal-stretch: 1;
-                                preferred-width: 1px;
-                                title: "OLED Pitch Black";
-                                subtitle: "True Zero-Glow Black";
-                                sw-canvas: #000000;
-                                sw-card: #0E0E12;
                                 sw-accent: root.accent-color;
-                                sw-text: #FAFAFA;
-                                selected: root.theme-preset == 2;
-                                clicked => { root.select-theme-preset(2); }
-                            }
-                            ThemePreviewCard {
-                                horizontal-stretch: 1;
-                                preferred-width: 1px;
-                                title: "Nord Frost";
-                                subtitle: "Arctic Polar Night";
-                                sw-canvas: #242933;
-                                sw-card: #323947;
-                                sw-accent: #88C0D0;
-                                sw-text: #ECEFF4;
-                                selected: root.theme-preset == 3;
-                                clicked => { root.select-theme-preset(3); }
+                                sw-text: #18181B;
+                                selected: root.active-theme-id == "clean-light";
+                                clicked => { root.select-theme-id("clean-light"); }
                             }
                         }
 
-                        HorizontalLayout {
+                        SettingGroupHeader {
+                            title: "Additional & Installed Themes";
+                            ActionButton {
+                                label: "Browse Online Themes →";
+                                active-outline: true;
+                                clicked => {
+                                    root.discover-tab = 0;
+                                    root.active-nav = 1;
+                                    root.refresh-discover();
+                                }
+                            }
+                        }
+
+                        for row in root.extra-theme-rows: HorizontalLayout {
                             spacing: 10px;
-                            ThemePreviewCard {
+                            if row.has-0: ThemePreviewCard {
                                 horizontal-stretch: 1;
                                 preferred-width: 1px;
-                                title: "Synthwave Glass";
-                                subtitle: "Ultraviolet Neon";
-                                sw-canvas: #110B1F;
-                                sw-card: #1E1438;
-                                sw-accent: #F472B6;
-                                sw-text: #FAF5FF;
-                                selected: root.theme-preset == 4;
-                                clicked => { root.select-theme-preset(4); }
+                                title: row.t-0.name;
+                                subtitle: row.t-0.subtitle;
+                                sw-canvas: row.t-0.sw-canvas;
+                                sw-card: row.t-0.sw-card;
+                                sw-accent: row.t-0.sw-accent;
+                                sw-text: row.t-0.sw-text;
+                                selected: row.t-0.is-active;
+                                removable: row.t-0.is-custom;
+                                clicked => { root.select-theme-id(row.t-0.id); }
+                                remove-clicked => { root.delete-custom-theme(row.t-0.id); }
                             }
-                            ThemePreviewCard {
-                                horizontal-stretch: 1;
-                                preferred-width: 1px;
-                                title: "Emerald Slate";
-                                subtitle: "Deep Pine Glass";
-                                sw-canvas: #091411;
-                                sw-card: #12231E;
-                                sw-accent: #34D399;
-                                sw-text: #ECFDF5;
-                                selected: root.theme-preset == 5;
-                                clicked => { root.select-theme-preset(5); }
-                            }
-                            Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
-                        }
+                            if !row.has-0: Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
 
-                        SettingGroupHeader { title: "Accent, Glass & Opacity"; }
+                            if row.has-1: ThemePreviewCard {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                title: row.t-1.name;
+                                subtitle: row.t-1.subtitle;
+                                sw-canvas: row.t-1.sw-canvas;
+                                sw-card: row.t-1.sw-card;
+                                sw-accent: row.t-1.sw-accent;
+                                sw-text: row.t-1.sw-text;
+                                selected: row.t-1.is-active;
+                                removable: row.t-1.is-custom;
+                                clicked => { root.select-theme-id(row.t-1.id); }
+                                remove-clicked => { root.delete-custom-theme(row.t-1.id); }
+                            }
+                            if !row.has-1: Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
+
+                            if row.has-2: ThemePreviewCard {
+                                horizontal-stretch: 1;
+                                preferred-width: 1px;
+                                title: row.t-2.name;
+                                subtitle: row.t-2.subtitle;
+                                sw-canvas: row.t-2.sw-canvas;
+                                sw-card: row.t-2.sw-card;
+                                sw-accent: row.t-2.sw-accent;
+                                sw-text: row.t-2.sw-text;
+                                selected: row.t-2.is-active;
+                                removable: row.t-2.is-custom;
+                                clicked => { root.select-theme-id(row.t-2.id); }
+                                remove-clicked => { root.delete-custom-theme(row.t-2.id); }
+                            }
+                            if !row.has-2: Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
+                        }
 
                         SettingCard {
-                            label: "Accent Color";
+                            label: "Accent Color (applies to every theme)";
                             icon-path: "M12 2a10 10 0 1 0 0 20 2 2 0 0 0 2-2v-1a2 2 0 0 1 2-2h1a5 5 0 0 0 5-5A10 10 0 0 0 12 2z";
                             HorizontalLayout {
                                 spacing: 8px;
-                                for c in [#38BDF8, #0078D4, #34D399, #818CF8, #A78BFA, #FBBF24, #FB7185]: Rectangle {
+                                for c in [#38BDF8, #0078D4, #88C0D0, #34D399, #818CF8, #A78BFA, #F472B6, #FBBF24, #FB7185]: Rectangle {
                                     width: 24px;
                                     height: 24px;
                                     border-radius: 12px;
@@ -2788,49 +3170,10 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        SettingCard {
-                            label: "Window Glass Backdrop";
-                            icon-path: "M12 2L2 7l10 5 10-5-10-5z M2 17l10 5 10-5 M2 12l10 5 10-5";
-                            FluentDropdown {
-                                value-label: root.backdrop-mode-index == 0 ? "Mica" : root.backdrop-mode-index == 1 ? "Acrylic Glass" : root.backdrop-mode-index == 2 ? "Mica Alt" : "Solid";
-                                is-open: root.picker-open && root.picker-target == "backdrop-mode";
-                                open-picker(ax, ay, aw, ah) => {
-                                    root.open-dropdown-at("backdrop-mode", "Window Glass Backdrop", [
-                                        "Mica", "Acrylic Glass", "Mica Alt", "Solid"
-                                    ], root.backdrop-mode-index, ax, ay, aw, ah);
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            border-radius: 10px;
-                            background: Theme.bg-surface;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            VerticalLayout {
-                                padding-left: 14px;
-                                padding-right: 14px;
-                                padding-top: 10px;
-                                padding-bottom: 10px;
-                                StudioSlider {
-                                    label: "Surface Opacity";
-                                    value-text: root.surface-opacity-pct + "%";
-                                    minimum: 70;
-                                    maximum: 100;
-                                    value: root.surface-opacity-pct;
-                                    changed(v) => {
-                                        root.surface-opacity-pct = round(v);
-                                        root.surface-alpha = root.surface-opacity-pct / 100.0;
-                                        root.update-surface-opacity(root.surface-opacity-pct);
-                                    }
-                                }
-                            }
-                        }
-
-                        SettingGroupHeader { title: "App Icon (Window, Taskbar & System Tray)"; }
+                        SettingGroupHeader { title: "App Icon"; }
 
                         HorizontalLayout {
-                            spacing: 10px;
+                            spacing: 9px;
                             for ic[iidx] in [
                                 { name: "Aurora", img: @image-url("../../../assets/icons/themes/aurora-64.png") },
                                 { name: "Ocean", img: @image-url("../../../assets/icons/themes/ocean-64.png") },
@@ -2840,8 +3183,8 @@ export component AppWindow inherits Window {
                                 { name: "Obsidian", img: @image-url("../../../assets/icons/themes/obsidian-64.png") },
                             ]: Rectangle {
                                 horizontal-stretch: 1;
-                                height: 92px;
-                                border-radius: 11px;
+                                height: 74px;
+                                border-radius: 10px;
                                 background: root.app-icon-index == iidx
                                     ? Theme.accent-soft
                                     : (ic-ta.has-hover ? Theme.bg-hover : Theme.bg-surface);
@@ -2850,20 +3193,20 @@ export component AppWindow inherits Window {
 
                                 VerticalLayout {
                                     alignment: center;
-                                    spacing: 6px;
+                                    spacing: 4px;
                                     HorizontalLayout {
                                         alignment: center;
                                         Image {
                                             source: ic.img;
-                                            width: 44px;
-                                            height: 44px;
+                                            width: 36px;
+                                            height: 36px;
                                             image-fit: contain;
                                         }
                                     }
                                     Text {
                                         text: ic.name;
                                         color: root.app-icon-index == iidx ? Theme.accent-ui : Theme.text-primary;
-                                        font-size: 11.5px;
+                                        font-size: 11px;
                                         font-weight: root.app-icon-index == iidx ? 600 : 500;
                                         horizontal-alignment: center;
                                     }
@@ -2879,8 +3222,8 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ==================== VIEW 3: ABOUT, COMMUNITY, GPL-3.0 & STORE-AWARE UPDATES ====================
-            if root.active-nav == 3: VerticalLayout {
+            // ==================== VIEW 4: FLAGSHIP ABOUT, COMMUNITY & UPDATES ====================
+            if root.active-nav == 4: VerticalLayout {
                 vertical-stretch: 1;
                 min-height: 0px;
                 padding-left: 24px;
@@ -2896,37 +3239,51 @@ export component AppWindow inherits Window {
                         padding-right: 8px;
                         padding-bottom: 24px;
 
-                        // Hero Identity + Author Card
+                        // Flagship Hero Identity Card
                         Rectangle {
-                            border-radius: 12px;
+                            border-radius: 14px;
                             background: Theme.bg-surface;
                             border-width: 1px;
                             border-color: Theme.border;
                             VerticalLayout {
-                                alignment: start;
-                                padding: 18px;
+                                padding: 20px;
                                 spacing: 14px;
 
                                 HorizontalLayout {
                                     alignment: space-between;
                                     spacing: 14px;
-
                                     HorizontalLayout {
-                                        spacing: 14px;
+                                        spacing: 16px;
                                         Image {
                                             source: root.active-app-icon;
-                                            width: 58px;
-                                            height: 58px;
+                                            width: 64px;
+                                            height: 64px;
                                             image-fit: contain;
                                         }
                                         VerticalLayout {
                                             alignment: center;
-                                            spacing: 3px;
-                                            Text { text: "LivelyDreams " + root.app-version; color: Theme.text-primary; font-size: 18px; font-weight: 700; }
+                                            spacing: 4px;
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+                                                Text { text: "LivelyDreams"; color: Theme.text-primary; font-size: 21px; font-weight: 700; vertical-alignment: center; }
+                                                Rectangle {
+                                                    height: 22px;
+                                                    y: 3px;
+                                                    border-radius: 11px;
+                                                    background: Theme.accent-soft;
+                                                    border-width: 1px;
+                                                    border-color: Theme.accent-border;
+                                                    HorizontalLayout {
+                                                        padding-left: 9px; padding-right: 9px;
+                                                        Text { text: root.app-version; color: Theme.accent-ui; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+                                                    }
+                                                }
+                                            }
                                             Text {
-                                                text: "Windows x64 · " + root.desktop-mode-label + " · " + (root.is-store-build ? "Microsoft Store Edition" : "Standalone Open Source");
+                                                text: "Ultra-lightweight live wallpapers for Windows · Zero-copy DXVA & sandboxed WebView2";
                                                 color: Theme.text-secondary;
-                                                font-size: 11.5px;
+                                                font-size: 12px;
                                             }
                                             HorizontalLayout {
                                                 alignment: start;
@@ -2939,10 +3296,7 @@ export component AppWindow inherits Window {
                                                     border-width: 1px;
                                                     border-color: Theme.accent-border;
                                                     HorizontalLayout {
-                                                        alignment: center;
-                                                        padding-left: 10px;
-                                                        padding-right: 10px;
-                                                        spacing: 5px;
+                                                        alignment: center; padding-left: 10px; padding-right: 10px; spacing: 5px;
                                                         Text { text: "Created by"; color: Theme.text-secondary; font-size: 11px; vertical-alignment: center; }
                                                         Text { text: "Jinsu J"; color: Theme.accent-ui; font-size: 11px; font-weight: 700; vertical-alignment: center; }
                                                     }
@@ -2958,9 +3312,7 @@ export component AppWindow inherits Window {
                                                     border-width: 1px;
                                                     border-color: Theme.border;
                                                     HorizontalLayout {
-                                                        alignment: center;
-                                                        padding-left: 10px;
-                                                        padding-right: 10px;
+                                                        alignment: center; padding-left: 10px; padding-right: 10px;
                                                         Text { text: "GNU GPL v3.0"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
                                                     }
                                                     lic-ta := TouchArea {
@@ -2973,79 +3325,70 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
+                                // 3 Compact Environment Pills
                                 HorizontalLayout {
-                                    spacing: 10px;
-                                    Rectangle {
+                                    spacing: 8px;
+                                    for chip in [
+                                        { k: "ARCHITECTURE", v: "Windows x64 Native" },
+                                        { k: "DESKTOP HOST", v: root.desktop-mode-label },
+                                        { k: "EDITION", v: root.is-store-build ? "Microsoft Store (MSIX)" : "Standalone Open Source" },
+                                    ]: Rectangle {
                                         horizontal-stretch: 1;
                                         border-radius: 9px;
                                         background: Theme.bg-elevated;
                                         border-width: 1px;
                                         border-color: Theme.border;
                                         VerticalLayout {
-                                            padding: 11px;
+                                            padding: 10px;
                                             spacing: 2px;
-                                            Text { text: "Install Folder"; color: Theme.text-muted; font-size: 10.5px; font-weight: 600; }
-                                            Text { text: root.install-path; color: Theme.text-primary; font-size: 11.5px; overflow: elide; }
-                                        }
-                                    }
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                        border-radius: 9px;
-                                        background: Theme.bg-elevated;
-                                        border-width: 1px;
-                                        border-color: Theme.border;
-                                        VerticalLayout {
-                                            padding: 11px;
-                                            spacing: 2px;
-                                            Text { text: "Wallpaper Library"; color: Theme.text-muted; font-size: 10.5px; font-weight: 600; }
-                                            Text { text: root.library-path; color: Theme.accent-ui; font-size: 11.5px; overflow: elide; }
+                                            Text { text: chip.k; color: Theme.text-muted; font-size: 9.5px; font-weight: 700; }
+                                            Text { text: chip.v; color: Theme.text-primary; font-size: 11.5px; font-weight: 600; overflow: elide; }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        // Open Source Links & Support
-                        Rectangle {
-                            border-radius: 12px;
-                            background: Theme.bg-surface;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 8px;
-
-                                Text { text: "Open Source & Community"; color: Theme.text-primary; font-size: 13.5px; font-weight: 600; }
-
+                        // 2x2 Open Source & Community Cards Grid
+                        SettingGroupHeader { title: "Open Source & Community"; }
+                        VerticalLayout {
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 10px;
                                 LinkCardRow {
-                                    label: "Author Profile";
-                                    value-text: "Jinsu J · github.com/jinsu-2005";
-                                    icon-path: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z";
-                                    clicked => { root.open-url("https://github.com/jinsu-2005"); }
-                                }
-                                LinkCardRow {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 1px;
                                     label: "GitHub Repository";
-                                    value-text: "github.com/jinsu-2005/LivelyDreams";
+                                    value-text: "Source code & releases";
                                     icon-path: "M16 18l6-6-6-6 M8 6l-6 6 6 6";
                                     clicked => { root.open-url("https://github.com/jinsu-2005/LivelyDreams"); }
                                 }
                                 LinkCardRow {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 1px;
+                                    label: "Project Website";
+                                    value-text: "jinsu-2005.github.io";
+                                    icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M2 12h20 M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z";
+                                    clicked => { root.open-url("https://jinsu-2005.github.io/LivelyDreams"); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                LinkCardRow {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 1px;
                                     label: "Report an Issue";
-                                    value-text: "github.com/jinsu-2005/LivelyDreams/issues";
+                                    value-text: "Bugs & feature requests";
                                     icon-path: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 8v4 M12 16h.01";
                                     clicked => { root.open-url("https://github.com/jinsu-2005/LivelyDreams/issues"); }
                                 }
                                 LinkCardRow {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 1px;
                                     label: "GitHub Discussions";
-                                    value-text: "github.com/jinsu-2005/LivelyDreams/discussions";
+                                    value-text: "Ideas, Q&A & gallery";
                                     icon-path: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z";
                                     clicked => { root.open-url("https://github.com/jinsu-2005/LivelyDreams/discussions"); }
-                                }
-                                LinkCardRow {
-                                    label: "Project Website";
-                                    value-text: "jinsu-2005.github.io/LivelyDreams";
-                                    icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M2 12h20 M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z";
-                                    clicked => { root.open-url("https://jinsu-2005.github.io/LivelyDreams"); }
                                 }
                             }
                         }
@@ -3058,42 +3401,37 @@ export component AppWindow inherits Window {
                             border-color: Theme.border;
                             VerticalLayout {
                                 padding: 16px;
-                                spacing: 10px;
-
+                                spacing: 8px;
                                 HorizontalLayout {
                                     alignment: space-between;
-                                    Text {
-                                        text: root.is-store-build ? "Microsoft Store Updates" : "Updates";
-                                        color: Theme.text-primary;
-                                        font-size: 13.5px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: root.is-store-build ? "Microsoft Store Updates" : "Application Updates";
+                                            color: Theme.text-primary; font-size: 13.5px; font-weight: 600;
+                                        }
+                                        Text {
+                                            text: root.is-store-build
+                                                ? "Updates are managed automatically through the Microsoft Store."
+                                                : root.update-status;
+                                            color: (!root.is-store-build && root.update-available) ? Theme.eco : Theme.text-secondary;
+                                            font-size: 12px; font-weight: 500;
+                                        }
                                     }
                                     ActionButton {
                                         label: root.is-store-build
-                                            ? "Check in Microsoft Store"
+                                            ? "Open Store Page"
                                             : (root.update-checking ? "Checking..." : "Check for Updates");
                                         primary: true;
                                         clicked => { root.check-updates(root.github-repo); }
                                     }
                                 }
-
-                                Text {
-                                    text: root.is-store-build
-                                        ? "Automatic updates are delivered directly by the Microsoft Store."
-                                        : root.update-status;
-                                    color: (!root.is-store-build && root.update-available) ? Theme.eco : Theme.text-secondary;
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                }
-
                                 if !root.is-store-build && root.update-notes != "": Text {
                                     text: root.update-notes;
                                     color: Theme.text-muted;
                                     font-size: 11.5px;
                                     wrap: word-wrap;
                                 }
-
                                 if !root.is-store-build && root.update-url != "": HorizontalLayout {
                                     alignment: start;
                                     ActionButton {
@@ -3105,7 +3443,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // Runtime Diagnostics
+                        // Collapsible System Diagnostics & Open-Source Credits
                         Rectangle {
                             border-radius: 12px;
                             background: Theme.bg-surface;
@@ -3113,20 +3451,46 @@ export component AppWindow inherits Window {
                             border-color: Theme.border;
                             VerticalLayout {
                                 padding: 16px;
-                                spacing: 8px;
+                                spacing: 10px;
                                 HorizontalLayout {
                                     alignment: space-between;
-                                    Text { text: "Runtime Diagnostics"; color: Theme.text-primary; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
-                                    ActionButton {
-                                        label: "Copy Diagnostics";
-                                        clicked => { root.copy-diagnostics(); }
+                                    Text { text: "System Diagnostics & Credits"; color: Theme.text-primary; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        ActionButton { label: "Copy Diagnostics"; clicked => { root.copy-diagnostics(); } }
+                                        ActionButton {
+                                            label: root.about-diag-expanded ? "Hide" : "Expand";
+                                            subtle: true;
+                                            clicked => { root.about-diag-expanded = !root.about-diag-expanded; }
+                                        }
                                     }
                                 }
                                 Text {
-                                    text: "Backend: " + root.backend-label + " · RAM: " + root.ram-private-label + " · CPU: " + root.cpu-label + " · Engine GPU: " + root.gpu-label + " (System " + root.sys-gpu-label + ")";
+                                    text: "Backend: " + root.backend-label + " · Total RAM: " + root.ram-private-label + " · CPU: " + root.cpu-label + " · GPU: " + root.gpu-label + " (Sys " + root.sys-gpu-label + ")";
                                     color: Theme.text-secondary;
                                     font-size: 12px;
                                     wrap: word-wrap;
+                                }
+                                if root.about-diag-expanded: VerticalLayout {
+                                    spacing: 8px;
+                                    Rectangle { height: 1px; background: Theme.border-subtle; }
+                                    Text { text: "Install Folder: " + root.install-path; color: Theme.text-muted; font-size: 11px; overflow: elide; }
+                                    Text { text: "Library Folder: " + root.library-path; color: Theme.text-muted; font-size: 11px; overflow: elide; }
+                                    Text { text: "Built with Open Source Technologies"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        for tech in ["Rust", "Slint UI", "Direct3D 11 & DXVA", "DirectComposition", "WebView2", "WASAPI", "GPL-3.0"]: Rectangle {
+                                            height: 22px;
+                                            border-radius: 11px;
+                                            background: Theme.bg-elevated;
+                                            border-width: 1px;
+                                            border-color: Theme.border;
+                                            HorizontalLayout {
+                                                padding-left: 8px; padding-right: 8px;
+                                                Text { text: tech; color: Theme.text-secondary; font-size: 10.5px; font-weight: 500; vertical-alignment: center; }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3188,11 +3552,20 @@ export component AppWindow inherits Window {
                         if root.cust-is-web: VerticalLayout {
                             spacing: 8px;
 
-                            if root.lively-props.length == 0: Text {
-                                text: "This web wallpaper does not expose custom LivelyProperties.json controls.";
-                                color: Theme.text-secondary;
-                                font-size: 12px;
-                                wrap: word-wrap;
+                            if root.lively-props.length == 0: Rectangle {
+                                border-radius: 9px;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    Text {
+                                        text: "No LivelyProperties.json found — use the universal visual & host controls below.";
+                                        color: Theme.text-secondary;
+                                        font-size: 11.5px;
+                                        wrap: word-wrap;
+                                    }
+                                }
                             }
 
                             for prop in root.lively-props: VerticalLayout {
@@ -3321,7 +3694,44 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            Text { text: "Web Host"; color: Theme.text-secondary; font-size: 11.5px; font-weight: 700; }
+                            Text { text: "Visual & Host"; color: Theme.text-secondary; font-size: 11.5px; font-weight: 700; }
+
+                            StudioSlider {
+                                label: "Dim";
+                                value-text: root.cust-dim + "%";
+                                minimum: 0; maximum: 75; value: root.cust-dim;
+                                changed(v) => {
+                                    root.cust-dim = round(v);
+                                    root.update-cust-settings(root.cust-saturation, root.cust-hue, root.cust-brightness, root.cust-contrast, root.cust-gamma, root.cust-speed, root.cust-dim, root.cust-fit-index, root.cust-fps-index, root.cust-mute);
+                                }
+                            }
+                            StudioSlider {
+                                label: "Brightness";
+                                value-text: root.cust-brightness + "%";
+                                minimum: 40; maximum: 180; value: root.cust-brightness;
+                                changed(v) => {
+                                    root.cust-brightness = round(v);
+                                    root.update-cust-settings(root.cust-saturation, root.cust-hue, root.cust-brightness, root.cust-contrast, root.cust-gamma, root.cust-speed, root.cust-dim, root.cust-fit-index, root.cust-fps-index, root.cust-mute);
+                                }
+                            }
+                            StudioSlider {
+                                label: "Saturation";
+                                value-text: root.cust-saturation + "%";
+                                minimum: 0; maximum: 200; value: root.cust-saturation;
+                                changed(v) => {
+                                    root.cust-saturation = round(v);
+                                    root.update-cust-settings(root.cust-saturation, root.cust-hue, root.cust-brightness, root.cust-contrast, root.cust-gamma, root.cust-speed, root.cust-dim, root.cust-fit-index, root.cust-fps-index, root.cust-mute);
+                                }
+                            }
+                            StudioSlider {
+                                label: "Contrast";
+                                value-text: root.cust-contrast + "%";
+                                minimum: 50; maximum: 180; value: root.cust-contrast;
+                                changed(v) => {
+                                    root.cust-contrast = round(v);
+                                    root.update-cust-settings(root.cust-saturation, root.cust-hue, root.cust-brightness, root.cust-contrast, root.cust-gamma, root.cust-speed, root.cust-dim, root.cust-fit-index, root.cust-fps-index, root.cust-mute);
+                                }
+                            }
 
                             HorizontalLayout {
                                 alignment: space-between;
@@ -3352,7 +3762,31 @@ export component AppWindow inherits Window {
 
                         // VIDEO WALLPAPER CONTROLS ONLY
                         if !root.cust-is-web: VerticalLayout {
+                            property <bool> is-neutral-grade: root.cust-saturation == 100 && root.cust-hue == 0 && root.cust-brightness == 100 && root.cust-contrast == 100 && root.cust-gamma == 100 && root.cust-dim == 0;
                             spacing: 10px;
+
+                            Rectangle {
+                                height: 32px;
+                                border-radius: 8px;
+                                background: is-neutral-grade ? Theme.eco.with-alpha(0.14) : Theme.mod.with-alpha(0.14);
+                                border-width: 1px;
+                                border-color: is-neutral-grade ? Theme.eco.with-alpha(0.45) : Theme.mod.with-alpha(0.45);
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 6px;
+                                    alignment: space-between;
+                                    Text {
+                                        text: is-neutral-grade
+                                            ? "Zero-Copy MPO Overlay · Lowest GPU"
+                                            : "Color Shader Active · Click Reset for Zero-Copy MPO";
+                                        color: is-neutral-grade ? Theme.eco : Theme.mod;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
 
                             Text { text: "Color & Playback"; color: Theme.text-secondary; font-size: 11.5px; font-weight: 700; }
 
@@ -3408,6 +3842,18 @@ export component AppWindow inherits Window {
                                 changed(v) => {
                                     root.cust-speed = v;
                                     root.update-cust-settings(root.cust-saturation, root.cust-hue, root.cust-brightness, root.cust-contrast, root.cust-gamma, root.cust-speed, root.cust-dim, root.cust-fit-index, root.cust-fps-index, root.cust-mute);
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                for sp in [0.5, 1.0, 1.5, 2.0]: FilterChip {
+                                    horizontal-stretch: 1;
+                                    label: sp + "x";
+                                    selected: abs(root.cust-speed - sp) < 0.08;
+                                    clicked => {
+                                        root.cust-speed = sp;
+                                        root.update-cust-settings(root.cust-saturation, root.cust-hue, root.cust-brightness, root.cust-contrast, root.cust-gamma, root.cust-speed, root.cust-dim, root.cust-fit-index, root.cust-fps-index, root.cust-mute);
+                                    }
                                 }
                             }
                             StudioSlider {

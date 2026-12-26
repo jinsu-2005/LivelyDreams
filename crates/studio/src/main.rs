@@ -1,11 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod discover;
 mod gif89a;
 mod thumbnails;
 mod transcode;
 mod updater;
 mod watcher;
 
+use discover::{
+    download_and_install_wallpaper, fetch_catalog, install_discover_theme, starter_catalog,
+    DiscoverCatalog,
+};
 use slint::{
     Color, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
@@ -18,14 +23,17 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-use studio_core::library::{load_lively_properties, save_wallpaper_settings_file};
+use studio_core::library::load_lively_properties;
+use studio_core::themes::{
+    delete_custom_theme, legacy_preset_from_theme_id, load_all_themes, resolve_active_theme,
+    ThemeDefinition,
+};
 use studio_core::{
     app_data_dir, default_library_dir, is_msix_packaged, library_dir,
     move_library_directory_with_progress, thumb_cache_dir, AppConfig, AppIconStyle,
-    AppThemePreset, BatteryAction, FitMode, LivelyPropDef, LivelyPropKind, MonitorTopologyMode,
-    PauseAction, PropValue, StudioRendererMode, VideoResolutionCap, WallpaperCustomSettings,
-    WallpaperEntry, WallpaperKind, WebInputMode, WindowBackdropMode, APP_USER_MODEL_ID,
-    APP_VERSION, STORE_PRODUCT_ID,
+    BatteryAction, FitMode, LivelyPropDef, LivelyPropKind, MonitorTopologyMode, PauseAction,
+    PropValue, WallpaperCustomSettings, WallpaperEntry, WallpaperKind, WebInputMode,
+    APP_USER_MODEL_ID, APP_VERSION, STORE_PRODUCT_ID,
 };
 use studio_ipc::pipe::send_command;
 use studio_ipc::{EngineCommand, EngineResponse};
@@ -41,7 +49,7 @@ use watcher::{open_and_select_in_explorer, LibraryWatcher};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
     DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows::Win32::System::DataExchange::{
@@ -160,12 +168,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let initial_cfg = AppConfig::load_or_default();
 
     if std::env::var_os("SLINT_BACKEND").is_none() {
-        // Default Adaptive & Software modes to Slint's 0% GPU software renderer:
-        // pixel-identical 2D Fluent UI with ~45 MB lower RAM (no OpenGL/Skia driver bloat!).
-        let want_sw = initial_cfg.studio_renderer != StudioRendererMode::Hardware;
-        if want_sw {
-            std::env::set_var("SLINT_BACKEND", "winit-software");
-        }
+        // Default Studio to Slint's 0% GPU software renderer (pixel-identical 2D Fluent UI, ~45 MB lower RAM).
+        std::env::set_var("SLINT_BACKEND", "winit-software");
     }
 
     ensure_engine_running();
@@ -174,9 +178,14 @@ fn main() -> Result<(), slint::PlatformError> {
         Ok(EngineResponse::Config(c)) => c,
         _ => initial_cfg,
     }));
+    if cfg.borrow().start_engine_with_windows && !is_msix_packaged() {
+        let _ = set_windows_autostart(true);
+    }
     let cache = Rc::new(RefCell::new(StudioCache::new()));
     let telem_cache = Rc::new(RefCell::new(TelemetryUiCache::default()));
     let cust_lively_defs: Rc<RefCell<Vec<LivelyPropDef>>> = Rc::new(RefCell::new(Vec::new()));
+    let discover_catalog = Rc::new(RefCell::new(starter_catalog()));
+    let discover_downloads: Rc<RefCell<HashMap<String, f32>>> = Rc::new(RefCell::new(HashMap::new()));
     let toast_timer = Rc::new(Timer::default());
     let watcher_holder: Rc<RefCell<Option<LibraryWatcher>>> = Rc::new(RefCell::new(None));
 
@@ -352,26 +361,42 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
+    rebuild_discover_models(
+        &ui,
+        &cfg.borrow(),
+        &discover_catalog.borrow(),
+        &discover_downloads.borrow(),
+    );
 
     if let Some(t) = std::env::args().skip_while(|a| a != "--theme").nth(1) {
         match t.as_str() {
-            "light" => ui.set_dark_theme(false),
-            "dark" => ui.set_dark_theme(true),
-            _ => {}
+            "light" => {
+                let th = resolve_active_theme("clean-light", cfg.borrow().theme_preset, false);
+                apply_theme_to_ui(&ui, &th);
+            }
+            "dark" => {
+                let th = resolve_active_theme("true-dark", cfg.borrow().theme_preset, true);
+                apply_theme_to_ui(&ui, &th);
+            }
+            other => {
+                let th = resolve_active_theme(other, cfg.borrow().theme_preset, true);
+                apply_theme_to_ui(&ui, &th);
+            }
         }
     }
 
     refresh_telemetry(&ui, &mut telem_cache.borrow_mut(), true);
 
-    // Apply Win11 titlebar theme + Mica/Acrylic glass + custom app icon (WM_SETICON) + WM_DROPFILES
-    let init_dark = ui.get_dark_theme();
-    let init_preset = cfg.borrow().theme_preset;
-    let init_backdrop = cfg.borrow().backdrop_mode;
+    // Apply Win11 titlebar theme + custom app icon (WM_SETICON) + WM_DROPFILES
+    let init_theme = {
+        let c = cfg.borrow();
+        resolve_active_theme(&c.active_theme_id, c.theme_preset, c.dark_theme)
+    };
     let init_icon = cfg.borrow().app_icon;
     let drop_ui_weak = ui.as_weak();
     let init_timer = Timer::default();
     init_timer.start(TimerMode::SingleShot, Duration::from_millis(80), move || {
-        apply_win11_window_chrome(init_preset, init_dark, init_backdrop, init_icon);
+        apply_win11_window_chrome(&init_theme, init_icon);
         let weak_cb = drop_ui_weak.clone();
         attach_file_drop_handler("LivelyDreams", move |path| {
             let w = weak_cb.clone();
@@ -384,40 +409,43 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
 
-    // Optional CLI --view launcher (0 = Wallpapers, 1 = Settings, 2 = Themes, 3 = About)
+    // Optional CLI --view launcher (0=Wallpapers, 1=Discover, 2=Settings, 3=Themes, 4=About)
     if let Some(view_arg) = std::env::args().skip_while(|a| a != "--view").nth(1) {
         match view_arg.as_str() {
             "wallpapers" => ui.set_active_nav(0),
-            "settings" | "general" => {
+            "discover" | "discover-themes" => {
                 ui.set_active_nav(1);
+                ui.set_discover_tab(0);
+            }
+            "discover-wallpapers" => {
+                ui.set_active_nav(1);
+                ui.set_discover_tab(1);
+            }
+            "settings" | "general" | "performance" => {
+                ui.set_active_nav(2);
                 ui.set_settings_expanded(true);
                 ui.set_settings_tab(0);
             }
-            "performance" => {
-                ui.set_active_nav(1);
+            "wallpaper-settings" | "playback" => {
+                ui.set_active_nav(2);
                 ui.set_settings_expanded(true);
                 ui.set_settings_tab(1);
             }
-            "wallpaper-settings" | "playback" => {
-                ui.set_active_nav(1);
+            "display" | "library" | "storage" => {
+                ui.set_active_nav(2);
                 ui.set_settings_expanded(true);
                 ui.set_settings_tab(2);
             }
-            "display" | "library" | "storage" => {
-                ui.set_active_nav(1);
-                ui.set_settings_expanded(true);
-                ui.set_settings_tab(3);
-            }
             "themes" => {
-                ui.set_active_nav(2);
-            }
-            "about" | "updates" => {
                 ui.set_active_nav(3);
             }
+            "about" | "updates" => {
+                ui.set_active_nav(4);
+            }
             "dropdown" => {
-                ui.set_active_nav(1);
+                ui.set_active_nav(2);
                 ui.set_settings_expanded(true);
-                ui.set_settings_tab(1);
+                ui.set_settings_tab(0);
                 ui.set_picker_target("battery-action".into());
                 ui.set_picker_title("On Battery Power".into());
                 ui.set_picker_options(ModelRc::new(VecModel::from(vec![
@@ -576,90 +604,375 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // ==================== DATA-DRIVEN THEMES & ONLINE DISCOVER CALLBACKS ====================
+    struct DiscoverBridge {
+        ui: slint::Weak<AppWindow>,
+        cfg: Rc<RefCell<AppConfig>>,
+        cache: Rc<RefCell<StudioCache>>,
+        catalog: Rc<RefCell<DiscoverCatalog>>,
+        downloads: Rc<RefCell<HashMap<String, f32>>>,
+        toast_timer: Rc<Timer>,
+    }
+    thread_local! {
+        static DISCOVER_BRIDGE: RefCell<Option<DiscoverBridge>> = const { RefCell::new(None) };
+    }
+    DISCOVER_BRIDGE.with(|b| {
+        *b.borrow_mut() = Some(DiscoverBridge {
+            ui: ui.as_weak(),
+            cfg: cfg.clone(),
+            cache: cache.clone(),
+            catalog: discover_catalog.clone(),
+            downloads: discover_downloads.clone(),
+            toast_timer: toast_timer.clone(),
+        });
+    });
+
     {
         let cfg = cfg.clone();
+        let catalog = discover_catalog.clone();
+        let downloads = discover_downloads.clone();
         let ui_weak = ui.as_weak();
         ui.on_toggle_theme(move || {
-            let (preset, next, backdrop, icon) = {
+            let (theme, icon) = {
                 let mut c = cfg.borrow_mut();
-                c.theme_preset = AppThemePreset::Default;
-                c.dark_theme = !c.dark_theme;
+                let next_dark = !c.dark_theme;
+                let next_id = if next_dark { "true-dark" } else { "clean-light" };
+                let (lp, dk) = legacy_preset_from_theme_id(next_id);
+                c.active_theme_id = next_id.into();
+                c.theme_preset = lp;
+                c.dark_theme = dk.unwrap_or(next_dark);
                 let _ = c.save();
                 let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-                (c.theme_preset, c.dark_theme, c.backdrop_mode, c.app_icon)
+                (resolve_active_theme(&c.active_theme_id, c.theme_preset, c.dark_theme), c.app_icon)
             };
-            apply_win11_window_chrome(preset, next, backdrop, icon);
+            apply_win11_window_chrome(&theme, icon);
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_theme_preset(0);
-                ui.set_dark_theme(next);
+                apply_theme_to_ui(&ui, &theme);
+                rebuild_themes_model(&ui, &cfg.borrow());
+                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
             }
         });
     }
 
     {
         let cfg = cfg.clone();
+        let catalog = discover_catalog.clone();
+        let downloads = discover_downloads.clone();
         let ui_weak = ui.as_weak();
         ui.on_select_theme_mode(move |dark| {
-            let (backdrop, icon) = {
+            let target_id = if dark { "true-dark" } else { "clean-light" };
+            let (theme, icon) = {
                 let mut c = cfg.borrow_mut();
-                c.theme_preset = AppThemePreset::Default;
-                c.dark_theme = dark;
+                let (lp, dk) = legacy_preset_from_theme_id(target_id);
+                c.active_theme_id = target_id.into();
+                c.theme_preset = lp;
+                c.dark_theme = dk.unwrap_or(dark);
                 let _ = c.save();
                 let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-                (c.backdrop_mode, c.app_icon)
+                (resolve_active_theme(&c.active_theme_id, c.theme_preset, c.dark_theme), c.app_icon)
             };
-            apply_win11_window_chrome(AppThemePreset::Default, dark, backdrop, icon);
+            apply_win11_window_chrome(&theme, icon);
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_theme_preset(0);
-                ui.set_dark_theme(dark);
+                apply_theme_to_ui(&ui, &theme);
+                rebuild_themes_model(&ui, &cfg.borrow());
+                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
             }
         });
     }
 
     {
         let cfg = cfg.clone();
+        let catalog = discover_catalog.clone();
+        let downloads = discover_downloads.clone();
         let ui_weak = ui.as_weak();
-        ui.on_select_theme_preset(move |idx| {
-            let preset = AppThemePreset::from_index(idx);
-            let (dark, backdrop, icon) = {
+        ui.on_select_theme_id(move |id| {
+            let id_str = id.to_string();
+            let (theme, icon) = {
                 let mut c = cfg.borrow_mut();
-                c.theme_preset = preset;
+                let (lp, dk) = legacy_preset_from_theme_id(&id_str);
+                c.active_theme_id = id_str.clone();
+                c.theme_preset = lp;
+                let resolved = resolve_active_theme(&id_str, lp, c.dark_theme);
+                c.dark_theme = dk.unwrap_or(resolved.is_dark);
                 let _ = c.save();
                 let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-                (c.dark_theme, c.backdrop_mode, c.app_icon)
+                (resolved, c.app_icon)
             };
-            apply_win11_window_chrome(preset, dark, backdrop, icon);
+            apply_win11_window_chrome(&theme, icon);
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_theme_preset(preset.index());
+                apply_theme_to_ui(&ui, &theme);
+                rebuild_themes_model(&ui, &cfg.borrow());
+                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
             }
         });
     }
 
     {
         let cfg = cfg.clone();
+        let catalog = discover_catalog.clone();
+        let downloads = discover_downloads.clone();
+        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
-        ui.on_select_backdrop_mode(move |idx| {
-            let mode = WindowBackdropMode::from_index(idx);
-            let (preset, dark, icon) = {
+        ui.on_delete_custom_theme(move |id| {
+            let id_str = id.to_string();
+            if let Err(e) = delete_custom_theme(&id_str) {
+                if let Some(ui) = ui_weak.upgrade() {
+                    show_toast(&ui, &toast_timer, e, true);
+                }
+                return;
+            }
+            let fall_back_theme = {
                 let mut c = cfg.borrow_mut();
-                c.backdrop_mode = mode;
-                let _ = c.save();
-                (c.theme_preset, c.dark_theme, c.app_icon)
+                if c.active_theme_id.eq_ignore_ascii_case(&id_str) {
+                    c.active_theme_id = "true-dark".into();
+                    let (lp, _) = legacy_preset_from_theme_id("true-dark");
+                    c.theme_preset = lp;
+                    c.dark_theme = true;
+                    let _ = c.save();
+                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                    Some((resolve_active_theme("true-dark", lp, true), c.app_icon))
+                } else {
+                    None
+                }
             };
-            apply_win11_window_chrome(preset, dark, mode, icon);
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_backdrop_mode_index(mode.index());
+                if let Some((th, icon)) = fall_back_theme {
+                    apply_win11_window_chrome(&th, icon);
+                    apply_theme_to_ui(&ui, &th);
+                }
+                rebuild_themes_model(&ui, &cfg.borrow());
+                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+                show_toast(&ui, &toast_timer, "Custom theme removed", false);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_refresh_discover(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if ui.get_discover_loading() {
+                return;
+            }
+            ui.set_discover_loading(true);
+            std::thread::Builder::new()
+                .name("discover-sync".into())
+                .spawn(move || {
+                    let cat = fetch_catalog();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        DISCOVER_BRIDGE.with(|b| {
+                            let borrow = b.borrow();
+                            let Some(br) = borrow.as_ref() else { return };
+                            *br.catalog.borrow_mut() = cat;
+                            if let Some(ui) = br.ui.upgrade() {
+                                ui.set_discover_loading(false);
+                                rebuild_discover_models(
+                                    &ui,
+                                    &br.cfg.borrow(),
+                                    &br.catalog.borrow(),
+                                    &br.downloads.borrow(),
+                                );
+                            }
+                        });
+                    });
+                })
+                .ok();
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        let catalog = discover_catalog.clone();
+        let downloads = discover_downloads.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_set_discover_tab(move |tab| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_discover_tab(tab);
+                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
             }
         });
     }
 
     {
         let cfg = cfg.clone();
-        ui.on_update_surface_opacity(move |pct| {
-            let clamped = pct.clamp(70, 100) as u8;
-            let mut c = cfg.borrow_mut();
-            c.surface_opacity = clamped;
-            let _ = c.save();
+        let catalog = discover_catalog.clone();
+        let downloads = discover_downloads.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_search_discover(move |q| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_discover_search(q);
+                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+            }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        let catalog = discover_catalog.clone();
+        let downloads = discover_downloads.clone();
+        let toast_timer = toast_timer.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_install_discover_theme(move |id| {
+            let item = catalog
+                .borrow()
+                .themes
+                .iter()
+                .find(|t| t.id == id.as_str())
+                .cloned();
+            let Some(item) = item else { return };
+            match install_discover_theme(&item) {
+                Ok(installed) => {
+                    let icon = {
+                        let mut c = cfg.borrow_mut();
+                        let (lp, _) = legacy_preset_from_theme_id(&installed.id);
+                        c.active_theme_id = installed.id.clone();
+                        c.theme_preset = lp;
+                        c.dark_theme = installed.is_dark;
+                        let _ = c.save();
+                        let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                        c.app_icon
+                    };
+                    apply_win11_window_chrome(&installed, icon);
+                    if let Some(ui) = ui_weak.upgrade() {
+                        apply_theme_to_ui(&ui, &installed);
+                        rebuild_themes_model(&ui, &cfg.borrow());
+                        rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+                        show_toast(&ui, &toast_timer, format!("Installed & applied theme: {}", installed.name), false);
+                    }
+                }
+                Err(e) => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        show_toast(&ui, &toast_timer, e, true);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        let cache = cache.clone();
+        let telem_cache = telem_cache.clone();
+        let toast_timer = toast_timer.clone();
+        let catalog = discover_catalog.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_apply_bundled_discover_wallpaper(move |id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let target_title = catalog
+                .borrow()
+                .wallpapers
+                .iter()
+                .find(|w| w.id == id.as_str())
+                .and_then(|w| w.bundled_source_hint.clone().or_else(|| Some(w.title.clone())))
+                .unwrap_or_else(|| id.to_string());
+            let found_idx = cfg.borrow().wallpapers.iter().position(|w| {
+                w.id.eq_ignore_ascii_case(id.as_str())
+                    || w.name.eq_ignore_ascii_case(&target_title)
+            });
+            if let Some(idx) = found_idx {
+                ui.set_wp_filter(0);
+                ui.set_wp_search("".into());
+                let mon_idx = ui.get_active_monitor_index().max(0) as u32;
+                apply_wallpaper_by_index(&ui, &cfg, &cache, &telem_cache, &toast_timer, idx as i32, mon_idx);
+                ui.set_active_nav(0);
+            } else {
+                show_toast(&ui, &toast_timer, format!("{target_title} is not in your local library yet"), false);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let catalog = discover_catalog.clone();
+        let downloads = discover_downloads.clone();
+        let cfg = cfg.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_download_discover_wallpaper(move |id| {
+            let item = catalog
+                .borrow()
+                .wallpapers
+                .iter()
+                .find(|w| w.id == id.as_str())
+                .cloned();
+            let Some(item) = item else { return };
+            if downloads.borrow().contains_key(&item.id) {
+                return;
+            }
+            downloads.borrow_mut().insert(item.id.clone(), 0.02);
+            if let Some(ui) = ui_weak.upgrade() {
+                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+                show_toast(&ui, &toast_timer, format!("Downloading {}...", item.title), false);
+            }
+            let item_id = item.id.clone();
+            let item_id_prog = item.id.clone();
+            std::thread::Builder::new()
+                .name("discover-dl".into())
+                .spawn(move || {
+                    let res = download_and_install_wallpaper(&item, |frac, _msg| {
+                        let pid = item_id_prog.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            DISCOVER_BRIDGE.with(|b| {
+                                let borrow = b.borrow();
+                                let Some(br) = borrow.as_ref() else { return };
+                                br.downloads.borrow_mut().insert(pid, frac);
+                                if let Some(ui) = br.ui.upgrade() {
+                                    rebuild_discover_models(
+                                        &ui,
+                                        &br.cfg.borrow(),
+                                        &br.catalog.borrow(),
+                                        &br.downloads.borrow(),
+                                    );
+                                }
+                            });
+                        });
+                    });
+                    let _ = slint::invoke_from_event_loop(move || {
+                        DISCOVER_BRIDGE.with(|b| {
+                            let borrow = b.borrow();
+                            let Some(br) = borrow.as_ref() else { return };
+                            br.downloads.borrow_mut().remove(&item_id);
+                            let Some(ui) = br.ui.upgrade() else { return };
+                            match res {
+                                Ok(entry) => {
+                                    let mon_idx = ui.get_active_monitor_index().max(0) as u32;
+                                    {
+                                        let mut c = br.cfg.borrow_mut();
+                                        c.wallpapers.retain(|w| w.id != entry.id);
+                                        c.wallpapers.insert(0, entry.clone());
+                                        c.engine_paused = false;
+                                        if let Some(m) = c.monitors.first_mut() {
+                                            m.wallpaper_id = entry.id.clone();
+                                        }
+                                        let _ = c.save();
+                                    }
+                                    let _ = send_command(&EngineCommand::ImportWallpaper(entry.clone()));
+                                    let _ = send_command(&EngineCommand::ApplyWallpaper {
+                                        monitor_index: mon_idx,
+                                        wallpaper_id: entry.id.clone(),
+                                    });
+                                    sync_ui_from_config(&ui, &br.cfg.borrow(), &mut br.cache.borrow_mut());
+                                    rebuild_discover_models(
+                                        &ui,
+                                        &br.cfg.borrow(),
+                                        &br.catalog.borrow(),
+                                        &br.downloads.borrow(),
+                                    );
+                                    show_toast(&ui, &br.toast_timer, format!("Downloaded & applied: {}", entry.name), false);
+                                }
+                                Err(e) => {
+                                    rebuild_discover_models(
+                                        &ui,
+                                        &br.cfg.borrow(),
+                                        &br.catalog.borrow(),
+                                        &br.downloads.borrow(),
+                                    );
+                                    show_toast(&ui, &br.toast_timer, format!("Download failed: {e}"), true);
+                                }
+                            }
+                        });
+                    });
+                })
+                .ok();
         });
     }
 
@@ -669,14 +982,14 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = ui.as_weak();
         ui.on_select_app_icon(move |idx| {
             let style = AppIconStyle::from_index(idx);
-            let (preset, dark, backdrop) = {
+            let theme = {
                 let mut c = cfg.borrow_mut();
                 c.app_icon = style;
                 let _ = c.save();
                 let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-                (c.theme_preset, c.dark_theme, c.backdrop_mode)
+                resolve_active_theme(&c.active_theme_id, c.theme_preset, c.dark_theme)
             };
-            apply_win11_window_chrome(preset, dark, backdrop, style);
+            apply_win11_window_chrome(&theme, style);
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_app_icon_index(style.index());
                 show_toast(&ui, &toast_timer, "App icon updated across window & tray", false);
@@ -1070,7 +1383,6 @@ fn main() -> Result<(), slint::PlatformError> {
                 s.fps_cap = fps_cap;
                 s.mute_audio = mute;
                 c.set_settings_for(&wp_id, s.clone());
-                let _ = save_wallpaper_settings_file(&wp_id, &s);
                 let _ = c.save();
                 s
             };
@@ -1096,7 +1408,6 @@ fn main() -> Result<(), slint::PlatformError> {
             let wp_opt = {
                 let mut c = cfg.borrow_mut();
                 c.set_settings_for(&wp_id, def.clone());
-                let _ = save_wallpaper_settings_file(&wp_id, &def);
                 let _ = c.save();
                 c.wallpapers.iter().find(|w| w.id == wp_id).cloned()
             };
@@ -1424,58 +1735,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let cfg = cfg.clone();
-        ui.on_toggle_tray_icon(move |on| {
-            let mut c = cfg.borrow_mut();
-            c.show_tray_icon = on;
-            let _ = c.save();
-            let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-        });
-    }
-
-    {
-        let cfg = cfg.clone();
-        ui.on_toggle_exit_zero_mb(move |on| {
-            let mut c = cfg.borrow_mut();
-            c.exit_studio_to_zero_mb = on;
-            let _ = c.save();
-        });
-    }
-
-    {
-        let cfg = cfg.clone();
-        ui.on_toggle_hw_decode(move |on| {
-            let mut c = cfg.borrow_mut();
-            c.suspension.hardware_video_decode = on;
-            let _ = c.save();
-            let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-        });
-    }
-
-    {
-        let cfg = cfg.clone();
         ui.on_update_global_volume(move |vol| {
             let mut c = cfg.borrow_mut();
             c.suspension.global_volume = vol.clamp(0, 100) as u8;
-            let _ = c.save();
-            let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-        });
-    }
-
-    {
-        let cfg = cfg.clone();
-        ui.on_toggle_web_disk_cache(move |on| {
-            let mut c = cfg.borrow_mut();
-            c.suspension.web_disk_cache = on;
-            let _ = c.save();
-            let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-        });
-    }
-
-    {
-        let cfg = cfg.clone();
-        ui.on_toggle_pause_lock(move |on| {
-            let mut c = cfg.borrow_mut();
-            c.suspension.pause_on_session_lock = on;
             let _ = c.save();
             let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
         });
@@ -1496,19 +1758,6 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_weak.upgrade() {
                 sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
                 show_toast(&ui, &toast_timer, "Performance rules reset to defaults", false);
-            }
-        });
-    }
-
-    {
-        let telem_cache = telem_cache.clone();
-        let toast_timer = toast_timer.clone();
-        let ui_weak = ui.as_weak();
-        ui.on_trim_memory(move || {
-            let _ = send_command(&EngineCommand::TrimMemory);
-            if let Some(ui) = ui_weak.upgrade() {
-                show_toast(&ui, &toast_timer, "Engine working set trimmed", false);
-                refresh_telemetry(&ui, &mut telem_cache.borrow_mut(), true);
             }
         });
     }
@@ -1844,7 +2093,6 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cust_defs = cust_lively_defs.clone();
-        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_picker_chosen(move |target, idx| {
             let Some(ui) = ui_weak.upgrade() else { return };
@@ -1879,42 +2127,6 @@ fn main() -> Result<(), slint::PlatformError> {
             }
 
             match t {
-                "theme" => {
-                    let dark = idx == 0;
-                    let (backdrop, icon) = {
-                        let mut c = cfg.borrow_mut();
-                        c.theme_preset = AppThemePreset::Default;
-                        c.dark_theme = dark;
-                        let _ = c.save();
-                        let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-                        (c.backdrop_mode, c.app_icon)
-                    };
-                    ui.set_theme_preset(0);
-                    ui.set_dark_theme(dark);
-                    apply_win11_window_chrome(AppThemePreset::Default, dark, backdrop, icon);
-                }
-                "backdrop-mode" => {
-                    let mode = WindowBackdropMode::from_index(idx);
-                    let (preset, dark, icon) = {
-                        let mut c = cfg.borrow_mut();
-                        c.backdrop_mode = mode;
-                        let _ = c.save();
-                        (c.theme_preset, c.dark_theme, c.app_icon)
-                    };
-                    ui.set_backdrop_mode_index(mode.index());
-                    apply_win11_window_chrome(preset, dark, mode, icon);
-                }
-                "studio-renderer" => {
-                    ui.set_studio_renderer_index(idx);
-                    let mut c = cfg.borrow_mut();
-                    c.studio_renderer = match idx {
-                        1 => StudioRendererMode::SoftwareZeroGpu,
-                        2 => StudioRendererMode::Hardware,
-                        _ => StudioRendererMode::Adaptive,
-                    };
-                    let _ = c.save();
-                    show_toast(&ui, &toast_timer, "Renderer change applies on next launch", false);
-                }
                 "fullscreen-action" => {
                     ui.set_fullscreen_action_index(idx);
                     let mut c = cfg.borrow_mut();
@@ -1948,28 +2160,19 @@ fn main() -> Result<(), slint::PlatformError> {
                     let _ = c.save();
                     let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
                 }
-                "video-res-cap" => {
-                    ui.set_video_res_cap_index(idx);
-                    let mut c = cfg.borrow_mut();
-                    c.suspension.video_resolution_cap = match idx {
-                        1 => VideoResolutionCap::Eco720p,
-                        2 => VideoResolutionCap::OriginalNative,
-                        _ => VideoResolutionCap::MatchDisplay1080p,
-                    };
-                    let _ = c.save();
-                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-                }
                 "global-fps" => {
                     ui.set_global_fps_index(idx);
-                    let mut c = cfg.borrow_mut();
-                    c.suspension.global_fps_limit = match idx {
+                    let fps = match idx {
                         0 => 15,
                         1 => 24,
                         3 => 60,
                         _ => 30,
                     };
+                    let mut c = cfg.borrow_mut();
+                    c.suspension.global_fps_limit = fps;
+                    c.sync_profile_from_fps();
                     let _ = c.save();
-                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                    let _ = send_command(&EngineCommand::SetGlobalFps(fps));
                 }
                 "default-fit" => {
                     ui.set_default_fit_index(idx);
@@ -2045,24 +2248,169 @@ fn main() -> Result<(), slint::PlatformError> {
 
 // ==================== UI SYNCHRONIZATION HELPERS ====================
 
+fn apply_theme_to_ui(ui: &AppWindow, theme: &ThemeDefinition) {
+    ui.set_active_theme_id(theme.id.clone().into());
+    ui.set_dark_theme(theme.is_dark);
+    ui.set_is_system_default(theme.is_system_default);
+    ui.set_theme_bg_canvas(parse_slint_color(&theme.bg_canvas));
+    ui.set_theme_bg_rail(parse_slint_color(&theme.bg_rail));
+    ui.set_theme_bg_surface(parse_slint_color(&theme.bg_surface));
+    ui.set_theme_bg_elevated(parse_slint_color(&theme.bg_elevated));
+    ui.set_theme_bg_hover(parse_slint_color(&theme.bg_hover));
+    ui.set_theme_bg_popover(parse_slint_color(&theme.bg_popover));
+    ui.set_theme_bg_modal(parse_slint_color(&theme.bg_modal));
+    ui.set_theme_text_primary(parse_slint_color(&theme.text_primary));
+    ui.set_theme_text_secondary(parse_slint_color(&theme.text_secondary));
+    ui.set_theme_text_muted(parse_slint_color(&theme.text_muted));
+}
+
+fn rebuild_themes_model(ui: &AppWindow, cfg: &AppConfig) {
+    let active_id = resolve_active_theme(&cfg.active_theme_id, cfg.theme_preset, cfg.dark_theme).id;
+    let user_accent = parse_slint_color(&cfg.accent_hex);
+    let extras: Vec<UiThemeCard> = load_all_themes()
+        .into_iter()
+        .filter(|t| !t.is_system_default)
+        .map(|t| {
+            let sw_accent = if t.id == active_id {
+                user_accent
+            } else {
+                parse_slint_color(&t.default_accent)
+            };
+            UiThemeCard {
+                id: t.id.clone().into(),
+                name: t.name.into(),
+                subtitle: t.subtitle.into(),
+                author: t.author.into(),
+                is_dark: t.is_dark,
+                is_custom: t.is_custom,
+                is_active: t.id == active_id,
+                sw_canvas: parse_slint_color(&t.bg_canvas),
+                sw_card: parse_slint_color(&t.bg_surface),
+                sw_accent,
+                sw_text: parse_slint_color(&t.text_primary),
+            }
+        })
+        .collect();
+    let empty = UiThemeCard::default();
+    let mut rows = Vec::with_capacity((extras.len() + 2) / 3);
+    for chunk in extras.chunks(3) {
+        rows.push(UiThemeRow {
+            has_0: !chunk.is_empty(),
+            t_0: chunk.first().cloned().unwrap_or_else(|| empty.clone()),
+            has_1: chunk.len() > 1,
+            t_1: chunk.get(1).cloned().unwrap_or_else(|| empty.clone()),
+            has_2: chunk.len() > 2,
+            t_2: chunk.get(2).cloned().unwrap_or_else(|| empty.clone()),
+        });
+    }
+    ui.set_extra_theme_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+fn rebuild_discover_models(
+    ui: &AppWindow,
+    cfg: &AppConfig,
+    catalog: &DiscoverCatalog,
+    downloads: &HashMap<String, f32>,
+) {
+    ui.set_discover_live_synced(catalog.is_live_synced);
+    let q = ui.get_discover_search().trim().to_ascii_lowercase();
+    let installed_themes: HashSet<String> = load_all_themes()
+        .into_iter()
+        .map(|t| t.id.to_ascii_lowercase())
+        .collect();
+    let active_theme_id = resolve_active_theme(&cfg.active_theme_id, cfg.theme_preset, cfg.dark_theme).id;
+
+    let d_themes: Vec<UiDiscoverTheme> = catalog
+        .themes
+        .iter()
+        .filter(|t| {
+            q.is_empty()
+                || t.name.to_ascii_lowercase().contains(&q)
+                || t.subtitle.to_ascii_lowercase().contains(&q)
+                || t.author.to_ascii_lowercase().contains(&q)
+        })
+        .map(|t| UiDiscoverTheme {
+            id: t.id.clone().into(),
+            name: t.name.clone().into(),
+            subtitle: t.subtitle.clone().into(),
+            author: t.author.clone().into(),
+            license: t.license.clone().into(),
+            is_installed: installed_themes.contains(&t.id.to_ascii_lowercase()),
+            is_active: t.id.eq_ignore_ascii_case(&active_theme_id),
+            sw_canvas: parse_slint_color(&t.theme.bg_canvas),
+            sw_card: parse_slint_color(&t.theme.bg_surface),
+            sw_accent: parse_slint_color(&t.theme.default_accent),
+            sw_text: parse_slint_color(&t.theme.text_primary),
+        })
+        .collect();
+    let empty_t = UiDiscoverTheme::default();
+    let mut t_rows = Vec::with_capacity((d_themes.len() + 2) / 3);
+    for chunk in d_themes.chunks(3) {
+        t_rows.push(UiDiscoverThemeRow {
+            has_0: !chunk.is_empty(),
+            d_0: chunk.first().cloned().unwrap_or_else(|| empty_t.clone()),
+            has_1: chunk.len() > 1,
+            d_1: chunk.get(1).cloned().unwrap_or_else(|| empty_t.clone()),
+            has_2: chunk.len() > 2,
+            d_2: chunk.get(2).cloned().unwrap_or_else(|| empty_t.clone()),
+        });
+    }
+    ui.set_discover_theme_rows(ModelRc::new(VecModel::from(t_rows)));
+
+    let d_wps: Vec<UiDiscoverWallpaper> = catalog
+        .wallpapers
+        .iter()
+        .filter(|w| {
+            q.is_empty()
+                || w.title.to_ascii_lowercase().contains(&q)
+                || w.author.to_ascii_lowercase().contains(&q)
+                || w.kind.to_ascii_lowercase().contains(&q)
+        })
+        .map(|w| {
+            let hint = w.bundled_source_hint.as_deref().unwrap_or(&w.title);
+            let is_installed = cfg.wallpapers.iter().any(|local| {
+                local.id.eq_ignore_ascii_case(&w.id) || local.name.eq_ignore_ascii_case(hint)
+            });
+            let prog = downloads.get(&w.id).copied();
+            UiDiscoverWallpaper {
+                id: w.id.clone().into(),
+                title: w.title.clone().into(),
+                author: w.author.clone().into(),
+                kind_label: if w.kind.eq_ignore_ascii_case("video") { "Video".into() } else { "Web".into() },
+                resolution: w.resolution.clone().into(),
+                size_label: format!("{:.1} MB", w.size_mb).into(),
+                license: w.license.clone().into(),
+                is_installed,
+                is_bundled: w.download_url.trim().is_empty(),
+                is_downloading: prog.is_some(),
+                progress: prog.unwrap_or(0.0),
+                accent: parse_slint_color(&w.preview_accent),
+            }
+        })
+        .collect();
+    let empty_w = UiDiscoverWallpaper::default();
+    let mut w_rows = Vec::with_capacity((d_wps.len() + 2) / 3);
+    for chunk in d_wps.chunks(3) {
+        w_rows.push(UiDiscoverWallpaperRow {
+            has_0: !chunk.is_empty(),
+            w_0: chunk.first().cloned().unwrap_or_else(|| empty_w.clone()),
+            has_1: chunk.len() > 1,
+            w_1: chunk.get(1).cloned().unwrap_or_else(|| empty_w.clone()),
+            has_2: chunk.len() > 2,
+            w_2: chunk.get(2).cloned().unwrap_or_else(|| empty_w.clone()),
+        });
+    }
+    ui.set_discover_wallpaper_rows(ModelRc::new(VecModel::from(w_rows)));
+}
+
 fn sync_ui_from_config(ui: &AppWindow, cfg: &AppConfig, cache: &mut StudioCache) {
-    ui.set_dark_theme(cfg.dark_theme);
-    ui.set_theme_preset(cfg.theme_preset.index());
-    ui.set_backdrop_mode_index(cfg.backdrop_mode.index());
-    let op = cfg.surface_opacity.clamp(70, 100);
-    ui.set_surface_opacity_pct(op as i32);
-    ui.set_surface_alpha(op as f32 / 100.0);
+    let theme = resolve_active_theme(&cfg.active_theme_id, cfg.theme_preset, cfg.dark_theme);
+    apply_theme_to_ui(ui, &theme);
+    rebuild_themes_model(ui, cfg);
     ui.set_app_icon_index(cfg.app_icon.index());
     ui.set_accent_color(parse_slint_color(&cfg.accent_hex));
     ui.set_engine_paused(cfg.engine_paused);
     ui.set_start_with_windows(cfg.start_engine_with_windows);
-    ui.set_show_tray_icon(cfg.show_tray_icon);
-    ui.set_exit_zero_mb(cfg.exit_studio_to_zero_mb);
-    ui.set_studio_renderer_index(match cfg.studio_renderer {
-        StudioRendererMode::Adaptive => 0,
-        StudioRendererMode::SoftwareZeroGpu => 1,
-        StudioRendererMode::Hardware => 2,
-    });
 
     ui.set_fullscreen_action_index(match cfg.suspension.fullscreen_pause {
         PauseAction::KeepRunning => 1,
@@ -2078,18 +2426,12 @@ fn sync_ui_from_config(ui: &AppWindow, cfg: &AppConfig, cache: &mut StudioCache)
         BatteryAction::Throttle15Fps => 1,
         BatteryAction::KeepPlaying => 2,
     });
-    ui.set_video_res_cap_index(match cfg.suspension.video_resolution_cap {
-        VideoResolutionCap::MatchDisplay1080p => 0,
-        VideoResolutionCap::Eco720p => 1,
-        VideoResolutionCap::OriginalNative => 2,
-    });
     ui.set_global_fps_index(match cfg.suspension.global_fps_limit {
         0..=18 => 0,
         19..=26 => 1,
         27..=45 => 2,
         _ => 3,
     });
-    ui.set_hardware_video_decode(cfg.suspension.hardware_video_decode);
     ui.set_default_fit_index(match cfg.default_fit {
         FitMode::Fill => 0,
         FitMode::Fit => 1,
@@ -2101,8 +2443,6 @@ fn sync_ui_from_config(ui: &AppWindow, cfg: &AppConfig, cache: &mut StudioCache)
         WebInputMode::Off => 1,
     });
     ui.set_global_volume(cfg.suspension.global_volume as i32);
-    ui.set_web_disk_cache(cfg.suspension.web_disk_cache);
-    ui.set_pause_on_lock(cfg.suspension.pause_on_session_lock);
     ui.set_monitor_mode_index(match cfg.monitor_mode {
         MonitorTopologyMode::Independent => 0,
         MonitorTopologyMode::SpanAll => 1,
@@ -2437,7 +2777,6 @@ fn apply_lively_prop_override(
         let mut s = c.settings_for(&wp_id);
         s.lively_overrides.insert(key.to_string(), val.clone());
         c.set_settings_for(&wp_id, s.clone());
-        let _ = save_wallpaper_settings_file(&wp_id, &s);
         let _ = c.save();
         s
     };
@@ -2685,9 +3024,9 @@ fn refresh_telemetry(ui: &AppWindow, prev: &mut TelemetryUiCache, force: bool) {
                 ui.set_monitors(ModelRc::new(VecModel::from(mon_rows)));
             }
 
-            // Only update component rows when Settings -> Performance Monitor is actually visible!
+            // Only update component rows when Settings -> General & Power monitor is actually visible!
             let perf_visible =
-                ui.get_active_nav() == 1 && ui.get_settings_tab() == 1 && ui.get_perf_monitor_expanded();
+                ui.get_active_nav() == 2 && ui.get_settings_tab() == 0 && ui.get_perf_monitor_expanded();
             if force || perf_visible {
                 let comp_sig: Vec<(String, String, String, String)> = t
                     .components
@@ -2772,29 +3111,25 @@ fn parse_slint_color(hex: &str) -> Color {
     Color::from_rgb_u8(56, 189, 248)
 }
 
-fn apply_win11_window_chrome(
-    preset: AppThemePreset,
-    dark: bool,
-    backdrop: WindowBackdropMode,
-    icon_style: AppIconStyle,
-) {
-    let is_dark = preset.is_additional() || dark;
-    // BGR COLORREF matching Theme.bg-canvas, text-primary, and border across all 7 themes
-    let (caption, text, border): (u32, u32, u32) = match preset {
-        AppThemePreset::MidnightBlue => (0x001A100C, 0x00F9F5F1, 0x003B2A1E),
-        AppThemePreset::OledBlack => (0x00000000, 0x00FAFAFA, 0x00262626),
-        AppThemePreset::NordFrost => (0x00332924, 0x00F4EFEC, 0x0052423B),
-        AppThemePreset::SynthwaveGlass => (0x001F0B11, 0x00FFF5FA, 0x004A1B28),
-        AppThemePreset::EmeraldSlate => (0x00111409, 0x00F5FDEC, 0x00272E18),
-        AppThemePreset::Default if dark => (0x001C1C1C, 0x00F5F5F5, 0x00333333),
-        AppThemePreset::Default => (0x00F3F3F3, 0x001B1818, 0x00DCDCDC),
-    };
-    let backdrop_val: i32 = match backdrop {
-        WindowBackdropMode::Mica => 2,
-        WindowBackdropMode::Acrylic => 3,
-        WindowBackdropMode::Tabbed => 4,
-        WindowBackdropMode::Solid => 1,
-    };
+fn hex_to_colorref(hex: &str, fallback: u32) -> u32 {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u32::from_str_radix(&s[0..2], 16),
+            u32::from_str_radix(&s[2..4], 16),
+            u32::from_str_radix(&s[4..6], 16),
+        ) {
+            return (b << 16) | (g << 8) | r;
+        }
+    }
+    fallback
+}
+
+fn apply_win11_window_chrome(theme: &ThemeDefinition, icon_style: AppIconStyle) {
+    let is_dark = theme.is_dark;
+    let caption = hex_to_colorref(&theme.bg_canvas, if is_dark { 0x001C1C1C } else { 0x00F3F3F3 });
+    let text = hex_to_colorref(&theme.text_primary, if is_dark { 0x00F5F5F5 } else { 0x001B1818 });
+    let border: u32 = if is_dark { 0x00333333 } else { 0x00DCDCDC };
     let icon_res_id = icon_style.resource_id();
 
     unsafe {
@@ -2805,13 +3140,6 @@ fn apply_win11_window_chrome(
                     hwnd,
                     DWMWA_USE_IMMERSIVE_DARK_MODE,
                     &val as *const i32 as *const c_void,
-                    4,
-                );
-                // Windows 11 22H2+ DWMWA_SYSTEMBACKDROP_TYPE (38): Mica / Acrylic / Mica Alt / Solid
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWINDOWATTRIBUTE(38),
-                    &backdrop_val as *const i32 as *const c_void,
                     4,
                 );
                 let _ = DwmSetWindowAttribute(

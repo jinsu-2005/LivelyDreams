@@ -1,0 +1,16 @@
+{
+  "id": "aurora-silk",
+  "title": "Aurora Silk",
+  "author": "Jinsu J",
+  "author_url": "https://github.com/jinsu-2005",
+  "kind": "web",
+  "tags": ["WebGL", "Ambient"],
+  "license": "CC0-1.0",
+  "size_mb": 0.2,
+  "resolution": "Responsive Web",
+  "thumb_url": "",
+  "download_url": "",
+  "sha256": "",
+  "preview_accent": "#38BDF8",
+  "bundled_source_hint": "Aurora Silk"
+}

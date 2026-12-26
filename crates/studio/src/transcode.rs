@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use studio_core::library::{
     classify_any_file, create_managed_package_dir, detect_web_interactivity, extract_zip_to_dir,
-    sanitize_relaxed_json, save_wallpaper_manifest, save_wallpaper_settings_file,
+    sanitize_relaxed_json, save_wallpaper_manifest, save_wallpaper_settings_at_dir,
     LivelyInfoManifest, ManagedWallpaperManifest,
 };
 use studio_core::{WallpaperCustomSettings, WallpaperEntry, WallpaperKind};
@@ -800,21 +800,45 @@ pub fn import_into_managed_library(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let (pkg_id, pkg_dir) =
-        create_managed_package_dir(stem).map_err(|e| format!("Create package dir failed: {e}"))?;
-
-    // 1. ZIP package (either Interactive Web ZIP or Video scene.pkg+preview.mp4 ZIP)
+    // 1. ZIP package (extract into staging first so final folder uses clean title!)
     if ext == "zip" {
         on_progress(0.15, "Extracting ZIP package...");
-        extract_zip_to_dir(source_path, &pkg_dir)?;
-        sanitize_web_package_json(&pkg_dir);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(1);
+        let stage_dir = studio_core::library_dir().join(format!(".import-staging-{ts}"));
+        let _ = fs::remove_dir_all(&stage_dir);
+        fs::create_dir_all(&stage_dir).map_err(|e| format!("Create staging dir failed: {e}"))?;
 
-        let info = read_lively_info_from_dir(&pkg_dir);
+        if let Err(e) = extract_zip_to_dir(source_path, &stage_dir) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(e);
+        }
+        sanitize_web_package_json(&stage_dir);
+
+        let info = read_lively_info_from_dir(&stage_dir);
+        let we_title = read_project_json_meta(&stage_dir).and_then(|(t, _)| t);
         let title = info
             .as_ref()
             .and_then(|i| i.title.clone())
             .filter(|s| !s.trim().is_empty())
+            .or_else(|| we_title.filter(|s| !s.trim().is_empty()))
             .unwrap_or_else(|| humanize_label(stem));
+
+        let (pkg_id, pkg_dir) = match create_managed_package_dir(&title) {
+            Ok(pair) => pair,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&stage_dir);
+                return Err(format!("Create package dir failed: {e}"));
+            }
+        };
+        if let Err(e) = move_dir_contents(&stage_dir, &pkg_dir) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            let _ = fs::remove_dir_all(&pkg_dir);
+            return Err(e);
+        }
+        let _ = fs::remove_dir_all(&stage_dir);
 
         let html_entry = info
             .as_ref()
@@ -830,7 +854,7 @@ pub fn import_into_managed_library(
             let is_interactive = detect_web_interactivity(&pkg_dir);
             WallpaperEntry {
                 id: pkg_id.clone(),
-                name: title,
+                name: title.clone(),
                 kind: WallpaperKind::WebHelper,
                 source: pkg_dir.display().to_string(),
                 codec_label: "HTML / WebGL".into(),
@@ -857,7 +881,7 @@ pub fn import_into_managed_library(
             let probe = probe_video_info(&final_vid);
             WallpaperEntry {
                 id: pkg_id.clone(),
-                name: title,
+                name: title.clone(),
                 kind: WallpaperKind::Video,
                 source: final_vid.display().to_string(),
                 codec_label: "MP4 · DXVA".into(),
@@ -886,10 +910,24 @@ pub fn import_into_managed_library(
         on_progress(0.86, "Creating thumbnail & animated GIF...");
         generate_package_previews(&pkg_dir, &mut entry);
         save_entry_manifest(&pkg_dir, &entry)?;
-        let _ = save_wallpaper_settings_file(&pkg_id, &WallpaperCustomSettings::default());
+        let _ = save_wallpaper_settings_at_dir(&pkg_dir, &WallpaperCustomSettings::default());
         on_progress(1.0, "Imported cleanly");
         return Ok(entry);
     }
+
+    let pkg_title_hint = if source_path.is_dir() {
+        let info = read_lively_info_from_dir(source_path);
+        let we_title = read_project_json_meta(source_path).and_then(|(t, _)| t);
+        info.as_ref()
+            .and_then(|i| i.title.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| we_title.filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| humanize_label(stem))
+    } else {
+        humanize_label(stem)
+    };
+    let (pkg_id, pkg_dir) = create_managed_package_dir(&pkg_title_hint)
+        .map_err(|e| format!("Create package dir failed: {e}"))?;
 
     // 2. Video file (copy or hardware MF optimize/trim + auto preview.gif & thumb.png)
     if matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "mov" | "avi") {
@@ -945,7 +983,7 @@ pub fn import_into_managed_library(
         on_progress(0.88, "Creating thumbnail & animated GIF...");
         generate_package_previews(&pkg_dir, &mut entry);
         save_entry_manifest(&pkg_dir, &entry)?;
-        let _ = save_wallpaper_settings_file(&pkg_id, &WallpaperCustomSettings::default());
+        let _ = save_wallpaper_settings_at_dir(&pkg_dir, &WallpaperCustomSettings::default());
         on_progress(1.0, "Video ready");
         return Ok(entry);
     }
@@ -984,7 +1022,7 @@ pub fn import_into_managed_library(
             };
             generate_package_previews(&pkg_dir, &mut entry);
             save_entry_manifest(&pkg_dir, &entry)?;
-            let _ = save_wallpaper_settings_file(&pkg_id, &WallpaperCustomSettings::default());
+            let _ = save_wallpaper_settings_at_dir(&pkg_dir, &WallpaperCustomSettings::default());
             on_progress(1.0, "HTML wallpaper imported");
             return Ok(entry);
         };
@@ -1018,7 +1056,7 @@ pub fn import_into_managed_library(
         on_progress(0.84, "Creating thumbnail & animated GIF...");
         generate_package_previews(&pkg_dir, &mut entry);
         save_entry_manifest(&pkg_dir, &entry)?;
-        let _ = save_wallpaper_settings_file(&pkg_id, &WallpaperCustomSettings::default());
+        let _ = save_wallpaper_settings_at_dir(&pkg_dir, &WallpaperCustomSettings::default());
         on_progress(1.0, "Web folder imported");
         return Ok(entry);
     }
@@ -1035,7 +1073,7 @@ pub fn import_into_managed_library(
         entry.managed = true;
         generate_package_previews(&pkg_dir, &mut entry);
         save_entry_manifest(&pkg_dir, &entry)?;
-        let _ = save_wallpaper_settings_file(&pkg_id, &WallpaperCustomSettings::default());
+        let _ = save_wallpaper_settings_at_dir(&pkg_dir, &WallpaperCustomSettings::default());
         on_progress(1.0, "Image imported");
         return Ok(entry);
     }
@@ -1168,12 +1206,28 @@ fn read_lively_info_from_dir(dir: &Path) -> Option<LivelyInfoManifest> {
     serde_json::from_str::<LivelyInfoManifest>(cleaned).ok()
 }
 
+fn move_dir_contents(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("Create dir failed: {e}"))?;
+    let rd = fs::read_dir(src).map_err(|e| format!("Read dir failed: {e}"))?;
+    for entry in rd.flatten() {
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if fs::rename(&sp, &dp).is_err() {
+            if sp.is_dir() {
+                copy_dir_recursive(&sp, &dp)?;
+                let _ = fs::remove_dir_all(&sp);
+            } else if sp.is_file() {
+                fs::copy(&sp, &dp).map_err(|e| format!("Copy file failed: {e}"))?;
+                let _ = fs::remove_file(&sp);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn save_entry_manifest(pkg_dir: &Path, entry: &WallpaperEntry) -> Result<(), String> {
     let payload_file = if entry.kind == WallpaperKind::WebHelper {
-        entry
-            .entry_file
-            .clone()
-            .unwrap_or_else(|| "index.html".into())
+        ".".to_string()
     } else {
         Path::new(&entry.source)
             .file_name()
