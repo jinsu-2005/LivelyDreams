@@ -1699,7 +1699,7 @@ export component AppWindow inherits Window {
     in-out property <int> active-nav: 0;
     in-out property <bool> settings-expanded: false;
     in-out property <int> settings-tab: 0; // 0 = General & Power, 1 = Playback, 2 = Automation, 3 = Displays & Storage
-    in-out property <string> app-version: "v1.0.0";
+    in-out property <string> app-version: "v1.0.1";
     in-out property <string> install-path: "";
     in-out property <string> active-wp-label: "";
     in-out property <string> status-toast: "";
@@ -1860,7 +1860,7 @@ export component AppWindow inherits Window {
     in-out property <string> github-repo: "jinsu-2005/LivelyDreams";
     in-out property <bool> update-available: false;
     in-out property <bool> update-checking: false;
-    in-out property <string> update-status: "Up to date (v1.0.0)";
+    in-out property <string> update-status: "Up to date (v1.0.1)";
     in-out property <string> update-url: "";
 
     // Anchored Popover Dropdown State (Zero center-screen modal!)
@@ -2810,11 +2810,14 @@ export component AppWindow inherits Window {
                         spacing: 6px;
                         FilterChip { label: "Wallpapers"; selected: root.discover-tab == 0; clicked => { root.set-discover-tab(0); } }
                         FilterChip { label: "App Themes"; selected: root.discover-tab == 1; clicked => { root.set-discover-tab(1); } }
-                        Rectangle {
+                        FilterChip { label: "External Sources"; selected: root.discover-tab == 2; clicked => { root.set-discover-tab(2); } }
+                        if root.discover-tab != 2: Rectangle {
                             height: 24px;
                             y: 3px;
                             border-radius: 12px;
-                            background: root.discover-live-synced ? Theme.eco.with-alpha(0.14) : Theme.bg-surface;
+                            background: root.discover-live-synced
+                                ? (live-gal-ta.has-hover ? Theme.eco.with-alpha(0.24) : Theme.eco.with-alpha(0.14))
+                                : (live-gal-ta.has-hover ? Theme.bg-hover : Theme.bg-surface);
                             border-width: 1px;
                             border-color: root.discover-live-synced ? Theme.eco.with-alpha(0.45) : Theme.border;
                             HorizontalLayout {
@@ -2831,19 +2834,23 @@ export component AppWindow inherits Window {
                                 Text {
                                     text: root.discover-loading
                                         ? "Syncing..."
-                                        : (root.discover-live-synced ? "Live Gallery" : "Starter Catalog");
+                                        : (root.discover-live-synced ? "Live Gallery ↗" : "Starter Catalog");
                                     color: root.discover-live-synced ? Theme.eco : Theme.text-secondary;
                                     font-size: 10.5px;
                                     font-weight: 600;
                                     vertical-alignment: center;
                                 }
                             }
+                            live-gal-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-url("https://jinsu-2005.github.io/LivelyDreams-Gallery/"); }
+                            }
                         }
                     }
 
                     HorizontalLayout {
                         spacing: 8px;
-                        ThemedTextInput {
+                        if root.discover-tab != 2: ThemedTextInput {
                             width: 200px;
                             height: 30px;
                             show-search-icon: true;
@@ -2852,16 +2859,163 @@ export component AppWindow inherits Window {
                             text <=> root.discover-search;
                             edited(txt) => { root.search-discover(txt); }
                         }
-                        TooltipIconButton {
+                        if root.discover-tab != 2: TooltipIconButton {
                             tooltip: "Sync Gallery Catalog";
                             path-data: "M23 4v6h-6 M1 20v-6h6 M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15";
                             clicked => { root.refresh-discover(); }
                             tooltip-hover(v, t, tx, ty) => { root.show-tooltip(v, t, tx, ty); }
                         }
-                        ActionButton {
+                        if root.discover-tab != 2: ActionButton {
                             label: "Submit";
                             active-outline: true;
                             clicked => { root.open-url("https://github.com/jinsu-2005/LivelyDreams-Gallery/issues/new/choose"); }
+                        }
+                        if root.discover-tab == 2: ActionButton {
+                            label: "+ Import Downloaded File";
+                            primary: true;
+                            clicked => { root.open-import-modal(); }
+                        }
+                    }
+                }
+
+                // DISCOVER SUB-TAB 2: EXTERNAL SOURCES DIRECTORY (Subtle, not highlighted in main feed)
+                if root.discover-tab == 2: FluentScrollArea {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 12px;
+                        padding-bottom: 20px;
+
+                        // Compact 3-Step Import Workflow Card
+                        Rectangle {
+                            border-radius: 12px;
+                            background: Theme.bg-surface;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            VerticalLayout {
+                                padding: 15px;
+                                spacing: 10px;
+                                Text {
+                                    text: "How to Use External Wallpapers";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    for step in [
+                                        { num: "1", title: "Download", desc: "Save any MP4, WebM, GIF, or web ZIP from a site below." },
+                                        { num: "2", title: "Import", desc: "Click + Import or drag & drop the file straight onto LivelyDreams." },
+                                        { num: "3", title: "Apply", desc: "Click the card to set live (huge videos link with 0 MB cloned)." },
+                                    ]: Rectangle {
+                                        horizontal-stretch: 1;
+                                        preferred-width: 1px;
+                                        border-radius: 9px;
+                                        background: Theme.bg-elevated;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        HorizontalLayout {
+                                            padding: 10px;
+                                            spacing: 9px;
+                                            alignment: start;
+                                            Rectangle {
+                                                width: 22px;
+                                                height: 22px;
+                                                y: 1px;
+                                                border-radius: 11px;
+                                                background: Theme.accent-soft;
+                                                border-width: 1px;
+                                                border-color: Theme.accent-border;
+                                                Text {
+                                                    text: step.num;
+                                                    color: Theme.accent-ui;
+                                                    font-size: 11px;
+                                                    font-weight: 700;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                horizontal-stretch: 1;
+                                                Text { text: step.title; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                                                Text { text: step.desc; color: Theme.text-secondary; font-size: 11px; wrap: word-wrap; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingGroupHeader { title: "Live Wallpaper Websites"; }
+
+                        VerticalLayout {
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                LinkCardRow {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 1px;
+                                    label: "DesktopHut";
+                                    value-text: "4K videos & web ZIPs";
+                                    icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M2 12h20 M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z";
+                                    clicked => { root.open-url("https://www.desktophut.com/"); }
+                                }
+                                LinkCardRow {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 1px;
+                                    label: "MoeWalls";
+                                    value-text: "Anime & aesthetic loops";
+                                    icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M2 12h20 M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z";
+                                    clicked => { root.open-url("https://moewalls.com/"); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                LinkCardRow {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 1px;
+                                    label: "MotionBGs";
+                                    value-text: "Gaming, sci-fi & 4K";
+                                    icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M2 12h20 M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z";
+                                    clicked => { root.open-url("https://motionbgs.com/"); }
+                                }
+                                LinkCardRow {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 1px;
+                                    label: "WallpaperWaifu";
+                                    value-text: "Anime & fantasy loops";
+                                    icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M2 12h20 M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z";
+                                    clicked => { root.open-url("https://www.wallpaperwaifu.com/"); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                LinkCardRow {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 1px;
+                                    label: "LiveWallpapers4Free";
+                                    value-text: "Nature, abstract & MP4s";
+                                    icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M2 12h20 M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z";
+                                    clicked => { root.open-url("https://livewallpapers4free.com/"); }
+                                }
+                                LinkCardRow {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 1px;
+                                    label: "LiveWallp";
+                                    value-text: "Animated desktop loops";
+                                    icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M2 12h20 M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z";
+                                    clicked => { root.open-url("https://livewallp.com/"); }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "External sites open in your default browser. LivelyDreams is not affiliated with these websites — please respect each creator's license and download terms.";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            wrap: word-wrap;
                         }
                     }
                 }

@@ -12,8 +12,9 @@ mod web_helper;
 use audio::VideoAudioPlayer;
 use d3d11::{shader_mode_from_source, ColorGradeParams, D3dWallpaperRenderer};
 use desktop::{
-    attach_behind_desktop_icons, enumerate_monitors, maintain_desktop_attachment,
-    primary_monitor_rect, set_os_static_wallpaper, target_desktop_rect, DesktopHostState,
+    attach_backdrop_curtain, attach_behind_desktop_icons, enumerate_monitors,
+    maintain_desktop_attachment, primary_monitor_rect, set_os_static_wallpaper,
+    target_desktop_rect, DesktopHostState,
 };
 use std::cell::RefCell;
 use std::process::Command;
@@ -37,8 +38,10 @@ use video::{VideoStepResult, VideoWallpaperPlayer};
 use web_helper::WebHelperManager;
 use windows::core::{w, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+    CloseHandle, GetLastError, BOOL, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM,
+    LRESULT, WPARAM,
 };
+use windows::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
     RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
@@ -90,6 +93,9 @@ struct IpcEnvelope {
 struct EngineRuntime {
     msg_hwnd: HWND,
     wallpaper_hwnd: HWND,
+    /// Persistent opaque `#0B0D12` dark curtain behind the active live renderer so switching
+    /// wallpapers NEVER flashes Windows 11's underlying static desktop wallpaper.
+    curtain_hwnd: HWND,
     desktop_state: DesktopHostState,
     config: AppConfig,
     d3d: Option<D3dWallpaperRenderer>,
@@ -155,7 +161,7 @@ fn main() {
 
     let config = AppConfig::load_or_default();
 
-    let (msg_hwnd, wallpaper_hwnd, desktop_state) = create_engine_windows();
+    let (msg_hwnd, wallpaper_hwnd, curtain_hwnd, desktop_state) = create_engine_windows();
 
     let (ipc_tx, ipc_rx) = mpsc::channel::<IpcEnvelope>();
     if !bench_mode {
@@ -222,6 +228,7 @@ fn main() {
     let mut rt = EngineRuntime {
         msg_hwnd,
         wallpaper_hwnd,
+        curtain_hwnd,
         desktop_state,
         config,
         d3d: None,
@@ -288,13 +295,14 @@ fn main() {
                 }
                 let _ = WTSUnRegisterSessionNotification(rt.msg_hwnd);
                 let _ = DestroyWindow(rt.wallpaper_hwnd);
+                let _ = DestroyWindow(rt.curtain_hwnd);
                 let _ = DestroyWindow(rt.msg_hwnd);
             }
         }
     });
 }
 
-fn create_engine_windows() -> (HWND, HWND, DesktopHostState) {
+fn create_engine_windows() -> (HWND, HWND, HWND, DesktopHostState) {
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
 
@@ -352,8 +360,35 @@ fn create_engine_windows() -> (HWND, HWND, DesktopHostState) {
         )
         .expect("create wallpaper window");
 
+        let curtain_brush = CreateSolidBrush(COLORREF(0x0012_0D0B)); // #0B0D12 (BGR)
+        let curtain_cls = WNDCLASSW {
+            lpfnWndProc: Some(curtain_wnd_proc),
+            hInstance: hinst.into(),
+            hbrBackground: curtain_brush,
+            lpszClassName: w!("LivelyDreamsBackdropCurtain"),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&curtain_cls);
+
+        let curtain_hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("LivelyDreamsBackdropCurtain"),
+            PCWSTR::null(),
+            WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+            rect.left,
+            rect.top,
+            w,
+            h,
+            HWND::default(),
+            None,
+            hinst,
+            None,
+        )
+        .expect("create backdrop curtain window");
+
         let desktop_state = attach_behind_desktop_icons(wallpaper_hwnd, rect);
-        (msg_hwnd, wallpaper_hwnd, desktop_state)
+        let _ = ShowWindow(curtain_hwnd, SW_HIDE);
+        (msg_hwnd, wallpaper_hwnd, curtain_hwnd, desktop_state)
     }
 }
 
@@ -545,6 +580,7 @@ impl EngineRuntime {
                 unsafe {
                     let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
                     let _ = ShowWindow(self.wallpaper_hwnd, SW_HIDE);
+                    let _ = ShowWindow(self.curtain_hwnd, SW_HIDE);
                 }
                 if let Some(w) = &wp {
                     let _ = set_os_static_wallpaper(&w.source);
@@ -553,6 +589,16 @@ impl EngineRuntime {
             }
             Some(WallpaperKind::WebHelper) => {
                 self.audio = None;
+                let already_showing = wp
+                    .as_ref()
+                    .map(|w| self.web_helper.is_showing_id(&w.id))
+                    .unwrap_or(false);
+                // Keep our opaque dark curtain covering Explorer's WorkerW ONLY during swaps
+                // (when switching from Video/None or switching to a different web wallpaper).
+                // Never raise the curtain in front of an already-running identical WebHelper!
+                if !already_showing {
+                    attach_backdrop_curtain(self.curtain_hwnd, &self.desktop_state, None, rect);
+                }
                 // Release native renderers & HIDE engine's wallpaper_hwnd so LivelyDreamsWebHelper.exe
                 // owns the single layered child slot directly behind SHELLDLL_DefView!
                 self.video = None;
@@ -606,6 +652,15 @@ impl EngineRuntime {
                 }
             }
             Some(WallpaperKind::Video) => {
+                // Keep dark curtain covering WorkerW during Web -> Video or Video -> Video swap.
+                // When D3D11 is already visible (pause, tweak, or Video A -> Video B), keep the
+                // curtain strictly behind wallpaper_hwnd so it never obscures the frozen frame!
+                let behind = if self.d3d.is_some() {
+                    Some(self.wallpaper_hwnd)
+                } else {
+                    None
+                };
+                attach_backdrop_curtain(self.curtain_hwnd, &self.desktop_state, behind, rect);
                 // Native DXVA Media Foundation Frame-Server -> D3D11 Shader Pipeline: ZERO WebView2!
                 self.web_helper.stop();
 
@@ -666,13 +721,11 @@ impl EngineRuntime {
                                     self.video_grade_dirty = true;
                                 } else {
                                     self.audio = None;
-                                    if let Some(d3d) = &mut self.d3d {
-                                        d3d.clear_video_texture();
-                                    }
-                                    self.video = None;
                                     self.video_frames_since_open = 0;
                                     if let Some(d3d) = &mut self.d3d {
                                         let dev = d3d.device().clone();
+                                        // Open new Media Foundation player BEFORE clearing previous texture
+                                        // so Video A -> Video B transitions cleanly without blank gaps!
                                         let mut player = VideoWallpaperPlayer::new(
                                             &dev,
                                             &video_path,
@@ -688,12 +741,19 @@ impl EngineRuntime {
                                                 p.seek_100ns(self.video_resume_pos_100ns);
                                             }
                                         }
+                                        d3d.clear_video_texture();
                                         self.video = player;
                                         self.video_grade_dirty = true;
                                         d3d.trim_gpu();
                                         trim_working_set();
                                     }
                                 }
+                                attach_backdrop_curtain(
+                                    self.curtain_hwnd,
+                                    &self.desktop_state,
+                                    Some(self.wallpaper_hwnd),
+                                    rect,
+                                );
                                 self.sync_video_audio();
                                 let fps = self.effective_fps_cap(target_fps_req);
                                 let interval_ms = self
@@ -716,6 +776,12 @@ impl EngineRuntime {
             }
             Some(_) => {
                 // Procedural shader fallback (Zero WebView2).
+                let behind = if self.d3d.is_some() {
+                    Some(self.wallpaper_hwnd)
+                } else {
+                    None
+                };
+                attach_backdrop_curtain(self.curtain_hwnd, &self.desktop_state, behind, rect);
                 self.audio = None;
                 self.web_helper.stop();
                 self.video = None;
@@ -735,6 +801,12 @@ impl EngineRuntime {
                     unsafe {
                         let _ = ShowWindow(self.wallpaper_hwnd, SW_SHOWNOACTIVATE);
                     }
+                    attach_backdrop_curtain(
+                        self.curtain_hwnd,
+                        &self.desktop_state,
+                        Some(self.wallpaper_hwnd),
+                        rect,
+                    );
                     let fps = self.effective_fps_cap(target_fps_req);
                     let interval_ms = (1000 / fps).max(16);
                     unsafe {
@@ -1660,6 +1732,15 @@ unsafe extern "system" fn wallpaper_wnd_proc(
     if msg == WM_ERASEBKGND {
         return LRESULT(1);
     }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe extern "system" fn curtain_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 

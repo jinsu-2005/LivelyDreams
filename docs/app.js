@@ -1,5 +1,11 @@
 const CATALOG_URL = "https://jinsu-2005.github.io/LivelyDreams-Gallery/catalog.json";
-const GALLERY_REPO = "https://github.com/jinsu-2005/LivelyDreams-Gallery";
+const GALLERY_WEB = "https://jinsu-2005.github.io/LivelyDreams-Gallery/";
+
+// Auto-update copyright year across all pages
+const curYear = String(new Date().getFullYear());
+document.querySelectorAll(".auto-year").forEach((el) => {
+  el.textContent = curYear;
+});
 
 const FALLBACK_ITEMS = [
   { id: "aurora-silk", title: "Aurora Silk", category: "Interactive", thumb_url: "media/01-hero-desktop.jpg", preview_url: "" },
@@ -140,14 +146,14 @@ function renderGallery() {
   if (!gridEl) return;
   const filtered = allItems.filter((it) => matchesFilter(it, activeFilter)).slice(0, 9);
   if (filtered.length === 0) {
-    gridEl.innerHTML = `<div class="dl-card" style="grid-column:1/-1;"><p>No wallpapers in this category yet. Browse all on <a class="text-link" href="${GALLERY_REPO}" target="_blank" rel="noopener">LivelyDreams-Gallery</a>.</p></div>`;
+    gridEl.innerHTML = `<div class="dl-card" style="grid-column:1/-1;"><p>No wallpapers in this category yet. Browse all on <a class="text-link" href="${GALLERY_WEB}" target="_blank" rel="noopener">LivelyDreams Gallery</a>.</p></div>`;
     return;
   }
   gridEl.innerHTML = "";
   filtered.forEach((item) => {
     const card = document.createElement("a");
     card.className = "wp-card";
-    card.href = GALLERY_REPO;
+    card.href = GALLERY_WEB;
     card.target = "_blank";
     card.rel = "noopener";
 

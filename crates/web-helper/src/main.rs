@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Environment, ICoreWebView2EnvironmentOptions, ICoreWebView2_3, ICoreWebView2_8,
-    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+    ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+    COREWEBVIEW2_COLOR, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
 };
 use webview2_com::{
     CapturePreviewCompletedHandler, CreateCoreWebView2ControllerCompletedHandler,
@@ -21,7 +22,7 @@ use windows::core::{w, Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     BOOL, COLORREF, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::{MapWindowPoints, ScreenToClient};
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, MapWindowPoints, ScreenToClient};
 use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream};
 use windows::Win32::System::Com::{
     CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, STATFLAG_NONAME, STATSTG,
@@ -799,6 +800,7 @@ fn create_and_attach_host_window(args: &LaunchArgs) -> (HWND, DesktopLayer) {
         let cls = WNDCLASSW {
             lpfnWndProc: Some(host_wnd_proc),
             hInstance: hinst.into(),
+            hbrBackground: CreateSolidBrush(COLORREF(0x0012_0D0B)),
             lpszClassName: cls_name,
             ..Default::default()
         };
@@ -898,6 +900,14 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
                     };
 
                     unsafe {
+                        if let Ok(ctrl2) = ctrl.cast::<ICoreWebView2Controller2>() {
+                            let _ = ctrl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                                A: 255,
+                                R: 11,
+                                G: 13,
+                                B: 18,
+                            });
+                        }
                         let _ = ctrl.SetBounds(RECT {
                             left: 0,
                             top: 0,

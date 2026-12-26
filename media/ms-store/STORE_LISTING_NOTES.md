@@ -12,6 +12,14 @@ All screenshots in this folder are exact **1920×1080 (16:9)** PNGs ready for **
 | 6 | `06-smart-auto-pause-power.png` | Zero-waste automatic pause for fullscreen games, maximized apps, and battery power |
 | 7 | `07-full-desktop-zero-studio-ram.png` | Close Studio to 0 MB RAM while the native background engine keeps your desktop alive |
 | 8 | `08-native-fps-video-tuning.png` | Per-wallpaper native FPS lock, playback speed (0.5x–8x), and live color tuning |
+| 9 | `09-import-your-own-video.png` | One-click lossless video import straight onto your Windows 11 desktop |
+
+## Store Required URLs (Live on GitHub Pages)
+- **Website:** `https://jinsu-2005.github.io/LivelyDreams/`
+- **Privacy Policy URL:** `https://jinsu-2005.github.io/LivelyDreams/privacy.html`
+- **Terms of Use URL:** `https://jinsu-2005.github.io/LivelyDreams/terms.html`
+- **Support URL:** `https://jinsu-2005.github.io/LivelyDreams/support.html`
+- **Community Gallery:** `https://jinsu-2005.github.io/LivelyDreams-Gallery/`
 
 ## Promotional Video
 - `store-trailer-1080p.mp4` — 17.5-second 1080p 30 FPS H.264 showcase reel (muted, smooth crossfades) ready for Microsoft Store trailer upload or social launch posts.
@@ -19,7 +27,7 @@ All screenshots in this folder are exact **1920×1080 (16:9)** PNGs ready for **
 ## MSIX Package Build Command
 ```powershell
 .\packaging\msix\build-msix.ps1 `
-  -Version "1.0.0.0" `
+  -Version "1.0.1.0" `
   -IdentityName "<YourPartnerCenterIdentityName>" `
   -Publisher "<YourPartnerCenterPublisherCN>" `
   -PublisherDisplayName "Jinsu J"

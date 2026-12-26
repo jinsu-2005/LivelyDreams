@@ -501,6 +501,115 @@ pub fn ensure_workerw_zorder(state: &DesktopHostState, wallpaper_hwnd: HWND) {
     }
 }
 
+/// Positions the opaque dark `#0B0D12` backdrop curtain (`curtain_hwnd`) cleanly between the active
+/// live wallpaper renderer (or `SHELLDLL_DefView` during swaps) and Explorer's `WorkerW` static
+/// wallpaper, so switching Video <-> Web or Web <-> Web NEVER flashes the Windows 11 desktop behind!
+pub fn attach_backdrop_curtain(
+    curtain_hwnd: HWND,
+    state: &DesktopHostState,
+    behind_hwnd: Option<HWND>,
+    rect: RECT,
+) {
+    if curtain_hwnd.0.is_null() {
+        return;
+    }
+    let w = (rect.right - rect.left).max(1);
+    let h = (rect.bottom - rect.top).max(1);
+
+    unsafe {
+        match state.mode {
+            DesktopHostMode::Win11RaisedDesktop24H2 if !state.progman.0.is_null() => {
+                let style = GetWindowLongPtrW(curtain_hwnd, GWL_STYLE) as u32;
+                let new_style = (style & !(WS_POPUP.0 | WS_CAPTION.0 | WS_THICKFRAME.0))
+                    | WS_CHILD.0
+                    | WS_CLIPSIBLINGS.0
+                    | WS_CLIPCHILDREN.0;
+                SetWindowLongPtrW(curtain_hwnd, GWL_STYLE, new_style as isize);
+
+                let ex = GetWindowLongPtrW(curtain_hwnd, GWL_EXSTYLE) as u32;
+                let new_ex = ex | WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
+                SetWindowLongPtrW(curtain_hwnd, GWL_EXSTYLE, new_ex as isize);
+                let _ = SetLayeredWindowAttributes(curtain_hwnd, COLORREF(0), 255, LWA_ALPHA);
+
+                let mut pts = [POINT {
+                    x: rect.left,
+                    y: rect.top,
+                }];
+                let _ = MapWindowPoints(HWND::default(), state.progman, &mut pts);
+                let _ = SetParent(curtain_hwnd, state.progman);
+
+                let insert_after = behind_hwnd
+                    .filter(|h| !h.0.is_null() && IsWindow(*h).as_bool())
+                    .or_else(|| {
+                        if !state.def_view.0.is_null() && IsWindow(state.def_view).as_bool() {
+                            Some(state.def_view)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(HWND_TOP);
+
+                let _ = SetWindowPos(
+                    curtain_hwnd,
+                    insert_after,
+                    pts[0].x,
+                    pts[0].y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                );
+
+                let workerw = if !state.workerw.0.is_null() && IsWindow(state.workerw).as_bool() {
+                    state.workerw
+                } else {
+                    FindWindowExW(state.progman, HWND::default(), w!("WorkerW"), PCWSTR::null())
+                        .unwrap_or_default()
+                };
+                if !workerw.0.is_null() {
+                    let _ = SetWindowPos(
+                        workerw,
+                        HWND_BOTTOM,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            DesktopHostMode::ClassicWorkerW if !state.workerw.0.is_null() => {
+                let style = GetWindowLongPtrW(curtain_hwnd, GWL_STYLE) as u32;
+                let new_style = (style & !(WS_POPUP.0 | WS_CAPTION.0 | WS_THICKFRAME.0))
+                    | WS_CHILD.0
+                    | WS_CLIPSIBLINGS.0
+                    | WS_CLIPCHILDREN.0;
+                SetWindowLongPtrW(curtain_hwnd, GWL_STYLE, new_style as isize);
+
+                let mut pts = [POINT {
+                    x: rect.left,
+                    y: rect.top,
+                }];
+                let _ = MapWindowPoints(HWND::default(), state.workerw, &mut pts);
+                let _ = SetParent(curtain_hwnd, state.workerw);
+
+                let insert_after = behind_hwnd
+                    .filter(|h| !h.0.is_null() && IsWindow(*h).as_bool())
+                    .unwrap_or(HWND_BOTTOM);
+                let _ = SetWindowPos(
+                    curtain_hwnd,
+                    insert_after,
+                    pts[0].x,
+                    pts[0].y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Self-healing desktop guard called on wallpaper apply, resume, and housekeeping ticks.
 /// Re-attaches if `explorer.exe` restarted or `WorkerW` jumped above our wallpaper.
 pub fn maintain_desktop_attachment(hwnd: HWND, state: &mut DesktopHostState, rect: RECT) {

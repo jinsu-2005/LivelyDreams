@@ -49,7 +49,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     if ($cargoToml -match '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {
         $Version = "$($Matches[1]).0"
     } else {
-        $Version = "1.0.0.0"
+        $Version = "1.0.1.0"
     }
 }
 $ShortVer = ($Version -split '\.')[0..2] -join '.'

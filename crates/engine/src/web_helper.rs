@@ -80,6 +80,10 @@ impl WebHelperManager {
         false
     }
 
+    pub fn is_showing_id(&mut self, id: &str) -> bool {
+        self.is_running() && self.active_id == id
+    }
+
     pub fn helper_exe_path() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let dir = exe.parent()?;

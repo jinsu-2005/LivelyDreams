@@ -4,10 +4,10 @@
   <p><strong>Ultra-lightweight open-source live wallpaper engine for Windows 10 &amp; 11.</strong></p>
 
   <p>
-    <a href="https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-34D399?style=flat-square" alt="v1.0.0" /></a>
+    <a href="https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/release-v1.0.1-34D399?style=flat-square" alt="v1.0.1" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0" /></a>
     <a href="https://jinsu-2005.github.io/LivelyDreams/"><img src="https://img.shields.io/badge/website-live-1C1C1C?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/jinsu-2005/LivelyDreams-Gallery"><img src="https://img.shields.io/badge/discover-gallery-34D399?style=flat-square" alt="Discover Gallery" /></a>
+    <a href="https://jinsu-2005.github.io/LivelyDreams-Gallery/"><img src="https://img.shields.io/badge/discover-gallery-34D399?style=flat-square" alt="Discover Gallery" /></a>
   </p>
 
   <img src="docs/media/readme-demo.gif" alt="LivelyDreams live Windows 11 desktop demo" width="820" />
@@ -18,11 +18,12 @@
 ## Why LivelyDreams
 
 - **0% GPU when hidden** — Auto-pauses on maximized apps, File Explorer, snapped split windows, fullscreen games, display off, and sleep.
+- **Seamless zero-flash switching** — Persistent dark desktop curtain and dark WebView2 initialization prevent Windows 11's static wallpaper from flashing between live scenes.
 - **Native Rust engine** — Hardware DXVA video decoding (D3D11 down to D3D10 for older laptops), DirectComposition overlays, and ~11 MB live RAM (~2 MB when paused).
 - **Close Studio to 0 MB RAM** — Exit the UI completely while `LivelyDreamsEngine.exe` stays silent in the system tray.
 - **Bring your own video** — Drop MP4, WebM, MKV, MOV, or GIF files. Match native FPS, link huge movie files with 0 MB cloned, tune speed up to `8x`, and grade colors live.
 - **Universal web wallpapers** — Drop any HTML5, WebGL, Canvas, audio-reactive scene, or community ZIP/folder with 64-band WASAPI audio and auto-detected controls.
-- **Built-in Discover Gallery** — Stream and apply community wallpapers directly from [`LivelyDreams-Gallery`](https://github.com/jinsu-2005/LivelyDreams-Gallery) with live hover previews and SHA-256 verification.
+- **Built-in Discover Gallery & External Sources** — Browse and apply community wallpapers directly from [**LivelyDreams Gallery**](https://jinsu-2005.github.io/LivelyDreams-Gallery/) with live hover previews, or explore curated external wallpaper websites under *Discover → External Sources*.
 
 ---
 
@@ -41,18 +42,18 @@
 
 ---
 
-## Download (`v1.0.0`)
+## Download (`v1.0.1`)
 
-- **Windows Installer (Recommended):** [LivelyDreams-1.0.0-Windows-x64-Setup.exe](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.0/LivelyDreams-1.0.0-Windows-x64-Setup.exe)
-- **Portable ZIP:** [LivelyDreams-1.0.0-Windows-x64-Portable.zip](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.0/LivelyDreams-1.0.0-Windows-x64-Portable.zip)
-- **Microsoft Store / MSIX:** [v1.0.0 Release Assets](https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.0) · Store manifest in [`packaging/msix/`](packaging/msix/) · Store submission pack in [`media/ms-store/`](media/ms-store/)
+- **Windows Installer (Recommended):** [LivelyDreams-1.0.1-Windows-x64-Setup.exe](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Setup.exe)
+- **Portable ZIP:** [LivelyDreams-1.0.1-Windows-x64-Portable.zip](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Portable.zip)
+- **Microsoft Store / MSIX:** [v1.0.1 Release Assets](https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.1) · Store manifest in [`packaging/msix/`](packaging/msix/) · Store submission pack in [`media/ms-store/`](media/ms-store/)
 
 ---
 
-## Discover Gallery & Web Creator Docs
+## Community Gallery & Creator Docs
 
-- **Community Gallery:** Browse or submit free wallpapers & themes at [**jinsu-2005/LivelyDreams-Gallery**](https://github.com/jinsu-2005/LivelyDreams-Gallery).
-- **Web Wallpaper Specification & Compatibility Report:** See [`docs/WEB_WALLPAPER_COMPATIBILITY.md`](docs/WEB_WALLPAPER_COMPATIBILITY.md).
+- **LivelyDreams Gallery (Web Portal):** [**jinsu-2005.github.io/LivelyDreams-Gallery**](https://jinsu-2005.github.io/LivelyDreams-Gallery/) ([Source Repo](https://github.com/jinsu-2005/LivelyDreams-Gallery))
+- **Web Wallpaper Specification & Compatibility Report:** [`docs/WEB_WALLPAPER_COMPATIBILITY.md`](docs/WEB_WALLPAPER_COMPATIBILITY.md)
 
 ---
 
@@ -68,9 +69,10 @@ cargo build --workspace --release
 
 ---
 
-## Links & License
+## Links & Legal
 
 - **Website:** [jinsu-2005.github.io/LivelyDreams](https://jinsu-2005.github.io/LivelyDreams/)
+- **Privacy · Terms · Support:** [Privacy Policy](https://jinsu-2005.github.io/LivelyDreams/privacy.html) · [Terms of Use](https://jinsu-2005.github.io/LivelyDreams/terms.html) · [Support & FAQ](https://jinsu-2005.github.io/LivelyDreams/support.html)
 - **Author:** [Jinsu J](https://github.com/jinsu-2005)
 - **Issues & Discussions:** [Issues](https://github.com/jinsu-2005/LivelyDreams/issues) · [Discussions](https://github.com/jinsu-2005/LivelyDreams/discussions)
 - **License:** GNU GPL v3.0 ([`LICENSE`](LICENSE)) · [`CHANGELOG.md`](CHANGELOG.md)

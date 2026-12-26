@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — LivelyDreams</title>
+  <meta name="description" content="LivelyDreams Privacy Policy — offline-first Windows live wallpaper engine with zero telemetry, zero ads, and zero personal data collection." />
+  <meta name="theme-color" content="#0D0F12" />
+  <link rel="icon" href="favicon.ico" />
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="nav-wrap">
+    <nav class="container nav-inner" aria-label="Primary">
+      <a class="brand" href="index.html">
+        <img src="assets/icon-192.png" alt="LivelyDreams" width="28" height="28" />
+        <span>LivelyDreams</span>
+        <span class="ver-pill">v1.0.1</span>
+      </a>
+      <div class="nav-links">
+        <a href="index.html">Home</a>
+        <a href="https://jinsu-2005.github.io/LivelyDreams-Gallery/" target="_blank" rel="noopener">Discover Gallery</a>
+        <a href="support.html">Support</a>
+        <a href="terms.html">Terms</a>
+      </div>
+      <div class="nav-actions">
+        <a class="btn btn-primary btn-sm" href="index.html#download">Download</a>
+        <button class="menu-toggle" id="menu-toggle" aria-label="Toggle menu" aria-expanded="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+          </svg>
+        </button>
+      </div>
+    </nav>
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <a href="index.html">Home</a>
+      <a href="https://jinsu-2005.github.io/LivelyDreams-Gallery/" target="_blank" rel="noopener">Discover Gallery</a>
+      <a href="support.html">Support</a>
+      <a href="terms.html">Terms</a>
+    </div>
+  </header>
+
+  <main class="legal-main">
+    <div class="container legal-wrap">
+      <p class="eyebrow">LEGAL &amp; TRANSPARENCY</p>
+      <h1>Privacy Policy</h1>
+      <p class="legal-meta">Effective Date: December 2026 · Applies to LivelyDreams for Windows (Standalone &amp; Microsoft Store) and its official website.</p>
+
+      <div class="legal-highlight">
+        <strong>Plain-English Summary:</strong> LivelyDreams collects <strong>zero personal data</strong>, includes <strong>zero analytics or telemetry</strong>, shows <strong>zero ads</strong>, and runs completely offline by default.
+      </div>
+
+      <section class="legal-section">
+        <h2>1. Data We Do Not Collect</h2>
+        <p>LivelyDreams does not collect, store, transmit, sell, or share personal information, usage telemetry, crash dumps, device identifiers, IP logs, browsing history, or wallpaper library lists.</p>
+      </section>
+
+      <section class="legal-section">
+        <h2>2. Local Storage &amp; Windows Permissions</h2>
+        <ul>
+          <li><strong>Local Configuration &amp; Library:</strong> Settings (<code>config.toml</code>), wallpaper thumbnails, preview GIFs, and imported wallpapers are stored strictly on your own PC inside your chosen library folder.</li>
+          <li><strong>Audio-Reactive Wallpapers (WASAPI Loopback):</strong> When enabled, system audio frequency bands are processed locally in volatile RAM solely to drive interactive wallpaper visuals. Audio is never recorded, saved to disk, or transmitted over any network.</li>
+          <li><strong>Startup with Windows:</strong> Optional autostart registers only the local <code>LivelyDreamsEngine.exe</code> background process and can be toggled off anytime in Settings or Windows Task Manager.</li>
+        </ul>
+      </section>
+
+      <section class="legal-section">
+        <h2>3. Optional Network Requests</h2>
+        <p>LivelyDreams only connects to the internet in these specific, user-transparent cases:</p>
+        <ul>
+          <li><strong>Discover Gallery:</strong> When you open the Discover tab or download a community wallpaper/theme, the app fetches the public JSON catalog and media files hosted on GitHub Pages / GitHub Releases (<code>jinsu-2005.github.io/LivelyDreams-Gallery</code> and <code>github.com/jinsu-2005/LivelyDreams-Gallery</code>).</li>
+          <li><strong>Update Checks:</strong> Standalone builds check the public GitHub Releases API once every 30 days (or when you click "Check for Updates"). Microsoft Store builds rely exclusively on the Microsoft Store for updates and make no GitHub update requests.</li>
+          <li><strong>External Sources &amp; Links:</strong> Links to external wallpaper websites or GitHub open in your default web browser. Those third-party websites operate under their own privacy policies.</li>
+        </ul>
+      </section>
+
+      <section class="legal-section">
+        <h2>4. Children's Privacy</h2>
+        <p>Because LivelyDreams collects no personal data from any user, it does not knowingly collect information from children under 13 (or the applicable age of digital consent in your jurisdiction).</p>
+      </section>
+
+      <section class="legal-section">
+        <h2>5. Open Source Verification &amp; Contact</h2>
+        <p>LivelyDreams is open-source software under the GNU GPL v3.0 license. You can inspect the complete source code at <a class="text-link" href="https://github.com/jinsu-2005/LivelyDreams" target="_blank" rel="noopener">github.com/jinsu-2005/LivelyDreams</a> or open an issue for privacy inquiries at <a class="text-link" href="https://github.com/jinsu-2005/LivelyDreams/issues" target="_blank" rel="noopener">GitHub Issues</a>.</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/icon-192.png" alt="LivelyDreams" width="22" height="22" />
+        <span>&copy; <span class="auto-year">2026</span> <a href="https://github.com/jinsu-2005" target="_blank" rel="noopener">Jinsu J</a>. All rights reserved.</span>
+        <span class="sep">&middot;</span>
+        <span>GNU GPL v3.0</span>
+      </div>
+      <div class="footer-links">
+        <a href="privacy.html">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="support.html">Support</a>
+        <a href="https://jinsu-2005.github.io/LivelyDreams-Gallery/" target="_blank" rel="noopener">Discover Gallery</a>
+        <a href="https://github.com/jinsu-2005/LivelyDreams" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script src="app.js" defer></script>
+</body>
+</html>
