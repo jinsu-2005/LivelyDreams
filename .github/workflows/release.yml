@@ -50,10 +50,25 @@ jobs:
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
       - name: Package Portable ZIP, Inno Setup Installer & MSIX Store Bundle
         shell: pwsh
         run: |
           .\scripts\build-release.ps1 -SkipTests -BuildInno -BuildMsix
+          $ver = "${{ steps.meta.outputs.version }}"
+          foreach ($req in @(
+            "release\LivelyDreams-$ver-Windows-x64-Portable.zip",
+            "release\LivelyDreams-$ver-Windows-x64-Setup.exe",
+            "release\LivelyDreams-$ver-x64.msix"
+          )) {
+            if (-not (Test-Path $req)) { throw "Expected release artifact missing: $req" }
+          }
 
       - name: Generate SHA-256 Checksums
         shell: pwsh

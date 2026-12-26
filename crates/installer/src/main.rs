@@ -144,7 +144,7 @@ fn main() {
 
     if silent {
         let desktop_sc = args.iter().any(|a| a == "--desktop-shortcut");
-        let autostart = args.iter().any(|a| a == "--autostart");
+        let autostart = !args.iter().any(|a| a == "--no-autostart");
         match perform_install(&install_dir, desktop_sc, autostart) {
             Ok(_) => {
                 unsafe { CoUninitialize() };

@@ -1,8 +1,8 @@
 ; Inno Setup script for LivelyDreams (Windows 10/11 x64)
-; Build with: iscc /DAppVersion=0.4.0 packaging\LivelyDreams.iss
+; Build with: iscc /DAppVersion=1.0.0 packaging\LivelyDreams.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.4.0"
+  #define AppVersion "1.0.0"
 #endif
 
 #define AppName "LivelyDreams"

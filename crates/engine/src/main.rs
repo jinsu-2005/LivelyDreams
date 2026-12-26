@@ -1043,6 +1043,19 @@ impl EngineRuntime {
     fn collect_telemetry(&mut self) -> studio_core::TelemetrySnapshot {
         let monitors = enumerate_monitors();
         let paused = self.is_effectively_paused();
+        // Keep manual pause (`suspended_reason == None`) strictly distinct from auto-suspension
+        // (`suspended_reason == Some(...)`) so Studio's Pause/Resume button & badge never desync!
+        let suspend_reason = if self.config.engine_paused {
+            None
+        } else if self.display_off {
+            Some("Display Off".into())
+        } else if self.system_sleeping {
+            Some("System Sleep".into())
+        } else if self.session_locked && self.config.suspension.pause_on_session_lock {
+            Some("Session Locked".into())
+        } else {
+            self.auto_suspended_reason.clone()
+        };
         if !self.telemetry.enabled {
             let backend = if self.web_helper.is_running() {
                 if self.web_helper.suspended {
@@ -1057,7 +1070,7 @@ impl EngineRuntime {
             };
             return self.telemetry.sample(
                 paused,
-                self.auto_suspended_reason.clone(),
+                suspend_reason,
                 self.desktop_state.mode.as_str().into(),
                 backend,
                 &[],
@@ -1145,7 +1158,7 @@ impl EngineRuntime {
 
         self.telemetry.sample(
             paused,
-            self.auto_suspended_reason.clone(),
+            suspend_reason,
             self.desktop_state.mode.as_str().into(),
             backend,
             &[],

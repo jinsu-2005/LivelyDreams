@@ -2564,7 +2564,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "lively-installer"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "studio-core",
  "studio-ipc",
@@ -4311,7 +4311,7 @@ dependencies = [
 
 [[package]]
 name = "studio"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4325,7 +4325,7 @@ dependencies = [
 
 [[package]]
 name = "studio-core"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4335,7 +4335,7 @@ dependencies = [
 
 [[package]]
 name = "studio-engine"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "studio-core",
  "studio-ipc",
@@ -4345,7 +4345,7 @@ dependencies = [
 
 [[package]]
 name = "studio-ipc"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "postcard",
  "serde",
@@ -4355,7 +4355,7 @@ dependencies = [
 
 [[package]]
 name = "studio-web-helper"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "webview2-com",
  "windows 0.58.0",

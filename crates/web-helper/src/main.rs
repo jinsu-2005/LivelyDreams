@@ -1349,6 +1349,9 @@ fn overlay_and_lively_bridge_js(
       for(var i = 0; i < media.length; i++){{
         if(isPaused){{ media[i].pause(); }} else {{ media[i].play().catch(function(){{}}); }}
       }}
+      if(typeof window.livelyWallpaperPlaybackChanged === 'function'){{
+        try{{ window.livelyWallpaperPlaybackChanged(JSON.stringify({{ IsPaused: isPaused }})); }}catch(_e){{}}
+      }}
     }}catch(_e){{}}
     if(!isPaused && rafQueue.length > 0){{
       lastFrameMs = 0;
@@ -1376,7 +1379,9 @@ fn overlay_and_lively_bridge_js(
     }}catch(_e){{}}
   }}
   function probeLivelyAudioListener(){{
-    if(typeof window.livelyAudioListener === 'function' || window.__ldAudioCbs.length > 0){{
+    if(typeof window.livelyAudioListener === 'function'
+      || typeof window.SucroseAudioData === 'function'
+      || window.__ldAudioCbs.length > 0){{
       notifyAudioNeeded();
     }}
   }}
@@ -1394,6 +1399,9 @@ fn overlay_and_lively_bridge_js(
     if(isPaused || !arr) return;
     if(typeof window.livelyAudioListener === 'function'){{
       try{{ window.livelyAudioListener(arr); }}catch(_e){{}}
+    }}
+    if(typeof window.SucroseAudioData === 'function'){{
+      try{{ window.SucroseAudioData(arr); }}catch(_e){{}}
     }}
     for(var i = 0; i < window.__ldAudioCbs.length; i++){{
       try{{ window.__ldAudioCbs[i](arr); }}catch(_e){{}}
@@ -1431,6 +1439,10 @@ fn overlay_and_lively_bridge_js(
       for(var i = 0; i < keys.length; i++){{
         try{{ window.livelyPropertyListener(keys[i], pendingProps[keys[i]]); }}catch(_e){{}}
       }}
+    }} else if(typeof window.SucrosePropertyListener === 'function'){{
+      for(var s = 0; s < keys.length; s++){{
+        try{{ window.SucrosePropertyListener(keys[s], pendingProps[keys[s]]); }}catch(_e){{}}
+      }}
     }} else if(window.wallpaperPropertyListener && typeof window.wallpaperPropertyListener.applyUserProperties === 'function'){{
       var weObj = {{}};
       for(var j = 0; j < keys.length; j++){{
@@ -1461,6 +1473,9 @@ fn overlay_and_lively_bridge_js(
     if(!key) return;
     if(typeof window.livelyPropertyListener === 'function'){{
       try{{ window.livelyPropertyListener(key, true); }}catch(_e){{}}
+    }}
+    if(typeof window.SucrosePropertyListener === 'function'){{
+      try{{ window.SucrosePropertyListener(key, true); }}catch(_e){{}}
     }}
   }}
   function forwardMouse(x, y, btnState){{

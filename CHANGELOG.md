@@ -1,42 +1,33 @@
 # Changelog
 
-All notable changes to **LivelyDreams** are documented in this file.
+All notable changes to **LivelyDreams** are documented here.
 
-## [0.4.0] - 2026-12-25
+## [1.0.0] - 2026-12-26
 
-### Critical Engine & GPU Optimizations
-- **Zero-Copy DXVA Hardware Decode MPO Overlay:** Replaced the leaky `VideoProcessorBlt` + `vp_direct_in_views` surface cache (which pinned up to 24 DXVA surfaces and spiked Intel Iris Xe GPU usage to 63%–75%) with `IDXGIFactoryMedia::CreateDecodeSwapChainForCompositionSurfaceHandle` + DirectComposition MPO overlays (~0% 3D & VPE GPU for neutral video wallpapers), keeping a clean single-pass `ps_nv12` fallback when custom color grading is enabled.
-- **Bounded Low-Latency Decoder & Pause Teardown:** Re-enabled `MF_LOW_LATENCY`, fixed non-bursty `Global FPS Limit` frame pacing, and added `freeze_to_swapchain()` so manual pause and sustained occlusion freeze a sharp desktop frame while releasing `IMFSourceReader` (~100 MB RAM & ~30 MF threads freed, 0% GPU).
-- **WebView2 Power & Cleanup:** Added `ICoreWebView2_3::TrySuspend` on pause, low-power WebGL context defaults, CSS/JS suppression for stray in-page wallpaper settings overlays, and graceful Job Object shutdown.
-- **Task Manager Grouping:** Applied `SetCurrentProcessExplicitAppUserModelID("LivelyDreams.App")` across Studio, Engine, WebHelper, and Setup alongside Job Object containment for clean Windows Task Manager grouping.
+First stable **v1.0.0** open-source release (GPL-3.0) with Microsoft Store (MSIX) readiness, live Discover Gallery integration, and full UI/engine polish.
 
-### Windows 11 Fluent UI, Themes Studio & Custom Tray Menu
-- **Left-Sidebar Expandable Settings Tree:** Replaced top horizontal Settings tabs with a collapsible left-sidebar tree (*General*, *Performance*, *Playback*, *Displays & Storage*) and concise, zero-caption icon rows.
-- **Themes Studio (`Themes` section below Settings):**
-  - Added **True Windows 11 Dark** (neutral charcoal `#1C1C1C` / `#272727`) and **Clean Light** as default system themes.
-  - Added **5 Curated Additional Themes**: *Midnight Blue*, *OLED Pitch Black*, *Nord Frost*, *Synthwave Glass*, and *Emerald Slate* — automatically hiding the top-right Light/Dark quick-switcher icon whenever an Additional Theme is active.
-  - Added native Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE` (*Mica*, *Acrylic Glass*, *Mica Alt*, *Solid*) + **Surface Opacity** slider (`70%–100%`) + 7 accent swatches.
-  - Added **Custom App Icon Picker** with 6 colorful multi-resolution `.ico` packs (*Aurora*, *Ocean*, *Emerald*, *Sunset*, *Synthwave*, *Obsidian*) updating the window, taskbar, and system tray live.
-- **Custom Fluent Windows 11 System Tray Menu:** Replaced the legacy Win32 `TrackPopupMenu` with a custom-painted rounded-corner Direct2D popup menu matching the active theme and accent, featuring live telemetry, vector icons, Pause/Resume, Clear Wallpaper, Profile switcher, Trim Memory, Open Studio, and Exit.
-- **Anchored Popover Dropdowns & Card Context Menu:** Replaced center-screen modals with trigger-anchored popover dropdowns (edge-flipped, keyboard navigation `Up`/`Down`/`Enter`/`Esc`) and added a cursor-anchored right-click context menu on every wallpaper card.
+### Engine, Performance & Power
+- **Fixed Desktop Occlusion & File Explorer Pause:** Removed `explorer.exe` from the overlay ignore list so maximized File Explorer (`CabinetWClass`) windows pause the engine to `0% GPU`, added `DWMWA_EXTENDED_FRAME_BOUNDS` checks, and implemented a zero-allocation 16×10 union occlusion bitmask that pauses whenever two or more snapped/tiled windows cover ≥ 95% of the desktop.
+- **Zero-Copy DXVA Hardware Decode + Legacy Laptop Support:** Uses DXVA NV12/P010 hardware decode (`IDXGIDecodeSwapChain` MPO overlay + DirectComposition) and supports Direct3D feature levels `11_1` down to `10_0` so older laptops stay hardware-accelerated.
+- **Native Video FPS Detection & `Native` FPS Cap:** Probes actual video resolution and frame rate via Windows Media Foundation, displays exact FPS in Customize, and adds `Native (Original FPS)` alongside `15 / 24 / 30 / 60 FPS` caps (with automatic 15 FPS battery throttling).
+- **Accurate Engine Status Indication:** Separated manual pause (`Paused`), automatic suspension (`Auto-Paused` with reason), `Idle`, and `Engine Active`, and fixed status polling when Resource Stats are hidden.
+- **Display-Off / Sleep & 4K High-Speed Safety:** Suspends cleanly on monitor off, sleep, and session lock; bounds 4K fast-forward decode budgets and flushes DXVA pools on loop.
+- **Start with Windows On by Default:** Enabled by default across first-run Studio, silent & GUI `LivelyDreamsSetup.exe`, Inno Setup, and Microsoft Store MSIX `StartupTask`.
 
-### Workflow & Bug Fixes
-- **Auto-Dismissing Toast Notifications:** Replaced persistent header status pills with non-blocking bottom-right toasts that auto-dismiss after ~3.6 seconds (pause on hover + manual dismiss `×`).
-- **Fixed "Open File Location" Bug:** Replaced quoted `explorer.exe /select` calls (which fell back to Documents) with native Win32 `ILCreateFromPathW` + `SHOpenFolderAndSelectItems` to highlight the exact wallpaper file in Explorer.
-- **Async Library Migration (Zero Freeze):** Refactored `Move Library...` / `Reset` onto a background thread with pre-flight disk space & write checks, automatic engine handle release, verified copy + rollback on error, and a top-of-window animated progress banner.
-- **Native Live Library Watcher & Streamlined Import:** Added event-driven `ReadDirectoryChangesW` folder watching (`0%` idle CPU), iconified header/gallery controls with tooltips, removed the broken *Choose Folder / Collection* button, and added a validated **Import Web Wallpaper Folder** picker.
-- **Reliable Card Action Icons & Smooth Hover Previews:** Fixed hover state handoff across card and action tray plus 160 ms debounced, generation-cancellable animated hover previews with immediate RAM release on leave.
+### Interface, Navigation & Single-Instance
+- **Collapsible Hamburger Icon Rail:** Removed duplicate top-left branding and added a `☰` toggle that smoothly condenses the sidebar (`220px` ↔ `60px`) with centered icons, inline Settings sub-icons, right-aligned hover tooltips, and bottom-pinned Engine Status + About.
+- **Single-Instance Window Enforcement:** Re-launching LivelyDreams or clicking the tray restores and focuses the existing Studio window instead of spawning duplicates.
+- **Theme-Synced Controls & Slim Scrollbars:** Replaced stock `std-widgets` with custom `ThemedTextInput` and `FluentScrollArea`, compact 4-column Themes Studio, 6 custom app icons, and a custom Direct2D Fluent tray menu with consistent `Set Wallpaper` / `Remove Wallpaper` states.
+- **Clean Import & Per-Wallpaper Customize:** Dynamic-height Import modal with concise `Choose File(s)` vs `Import Folder` help, drag-and-drop, native 1080p H.264 video optimizer, and live Explorer file highlight (`SHOpenFolderAndSelectItems`).
 
-### Web Wallpapers Standardization & Starter Pack
-- **Dual Web Wallpaper Schema Support:** Added full parsing and live property dispatch for both **Lively Wallpaper** (`LivelyInfo.json`, `LivelyProperties.json`, `livelyPropertyListener`) and **Wallpaper Engine** (`project.json`, `general.properties`, `wallpaperPropertyListener.applyUserProperties`).
-- **5 Bundled Original Wallpapers:** Added 5 lightweight, copyright-free (GPL-3.0 / CC0) interactive wallpapers in `assets/bundled-wallpapers/` (*Aurora Silk*, *Fluid Velvet*, *Minimal Glass Clock*, *Cyber Horizon*, *Midnight Rain*) with live-captured `thumb.png` + `preview.gif` previews.
-
-### About, Licensing & Distribution
-- **GNU GPL v3.0 & Complete About Page:** Added full `LICENSE` (GPL-3.0-only), clickable Author (**Jinsu J** → `https://github.com/jinsu-2005`), Repository, Report an Issue, Discussions, Project Website, License links, copyable diagnostics, and **Store-aware Updates** (`GetCurrentPackageFullName` redirects Microsoft Store installs to Store PDP and suppresses background auto-checks).
-- **Professional Packaging & CI/CD:** Updated native `LivelyDreamsSetup.exe`, Inno Setup (`packaging/LivelyDreams.iss` with GPL-3.0 license screen + bundled wallpapers), MSIX Store packaging (`packaging/msix/` with 56 Store assets + bundled wallpapers), `scripts/build-release.ps1`, and `.github/workflows/release.yml`.
-- **Widgets Archived:** Moved experimental desktop widgets cleanly into [`future update plan/widget/`](future%20update%20plan/widget/).
+### Universal Web Wallpapers & Discover Gallery
+- **4-Ecosystem Web Compatibility:** Supports **Lively Wallpaper** (`LivelyInfo.json`, `LivelyProperties.json`, `livelyPropertyListener`, `livelyAudioListener`, `livelyWallpaperPlaybackChanged`), **Wallpaper Engine Web** (`project.json`, `wallpaperPropertyListener`, `wallpaperRegisterAudioListener`), **DesktopHut** (`wallpaper.js`/`engine.js`, `window.dh.onAudio`), and **Sucrose** (`SucroseInfo.json`, `SucroseProperties.json`, `SucrosePropertyListener`, `SucroseAudioData`), backed by a real 64-band stereo WASAPI loopback audio bridge.
+- **Live Discover Gallery:** Connected to [`jinsu-2005/LivelyDreams-Gallery`](https://github.com/jinsu-2005/LivelyDreams-Gallery) with HTTP ETag caching, animated `preview.gif` hover previews, SHA-256 verification, and 1-click theme & wallpaper installs.
 
 ---
 
+## [0.4.0] - 2026-12-25
+- Zero-copy DXVA MPO overlays, Windows 11 Themes Studio, custom Fluent Direct2D tray menu, async library migration, live `ReadDirectoryChangesW` watcher, and 5 bundled interactive starter wallpapers.
+
 ## [0.3.0] - Earlier Release
-- Initial multi-process architecture (`LivelyDreams.exe`, `LivelyDreamsEngine.exe`, `LivelyDreamsWebHelper.exe`, `LivelyDreamsSetup.exe`) with Media Foundation video playback, WebView2 web wallpapers, and Slint Studio UI.
+- Initial Rust multi-process architecture (`LivelyDreams.exe`, `LivelyDreamsEngine.exe`, `LivelyDreamsWebHelper.exe`, `LivelyDreamsSetup.exe`).

@@ -634,17 +634,22 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
 
-    // Calm 2-second diffed engine telemetry refresh (skips when minimized OR stats hidden!)
+    // Calm 2-second diffed engine status & telemetry refresh (skips only when minimized so
+    // Paused / Auto-Paused / Engine Active stays accurate even when Resource Stats are hidden!)
     let telem_timer = Timer::default();
     let telem_ui = ui.as_weak();
     let telem_cache_t = telem_cache.clone();
     let telem_cfg_t = cfg.clone();
     telem_timer.start(TimerMode::Repeated, Duration::from_secs(2), move || {
-        if !telem_cfg_t.borrow().show_resource_stats || is_studio_window_minimized() {
+        if is_studio_window_minimized() {
             return;
         }
         if let Some(ui) = telem_ui.upgrade() {
             refresh_telemetry(&ui, &mut telem_cache_t.borrow_mut(), false);
+            let manual_paused = ui.get_engine_paused();
+            if telem_cfg_t.borrow().engine_paused != manual_paused {
+                telem_cfg_t.borrow_mut().engine_paused = manual_paused;
+            }
         }
     });
 
@@ -688,15 +693,23 @@ fn main() -> Result<(), slint::PlatformError> {
         let telem_cache = telem_cache.clone();
         let ui_weak = ui.as_weak();
         ui.on_toggle_pause(move || {
-            let next = {
+            let currently_paused = ui_weak
+                .upgrade()
+                .map(|u| u.get_engine_paused())
+                .unwrap_or_else(|| cfg.borrow().engine_paused);
+            let next = !currently_paused;
+            {
                 let mut c = cfg.borrow_mut();
-                c.engine_paused = !c.engine_paused;
+                c.engine_paused = next;
                 let _ = c.save();
-                c.engine_paused
-            };
+            }
             let _ = send_command(&EngineCommand::SetPaused(next));
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_engine_paused(next);
+                if next {
+                    ui.set_engine_auto_paused(false);
+                    ui.set_engine_pause_reason("".into());
+                }
                 refresh_telemetry(&ui, &mut telem_cache.borrow_mut(), true);
             }
         });
@@ -4228,10 +4241,16 @@ fn refresh_telemetry(ui: &AppWindow, prev: &mut TelemetryUiCache, force: bool) {
             let threads = format!("{}", t.thread_count);
             let comp_app = t.competing_app.unwrap_or_default();
 
+            let manual_paused = t.paused && t.suspended_reason.is_none();
+            let auto_paused = t.paused && t.suspended_reason.is_some();
+            let pause_reason = t.suspended_reason.clone().unwrap_or_default();
+
             let summary = format!(
-                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 t.running,
-                t.paused,
+                manual_paused,
+                auto_paused,
+                pause_reason,
                 comp_app,
                 ram_priv,
                 cpu,
@@ -4244,7 +4263,9 @@ fn refresh_telemetry(ui: &AppWindow, prev: &mut TelemetryUiCache, force: bool) {
             if force || prev.last_summary != summary {
                 prev.last_summary = summary;
                 ui.set_engine_running(t.running);
-                ui.set_engine_paused(t.paused);
+                ui.set_engine_paused(manual_paused);
+                ui.set_engine_auto_paused(auto_paused);
+                ui.set_engine_pause_reason(pause_reason.into());
                 ui.set_competing_app(comp_app.into());
                 ui.set_ram_private_label(ram_priv.into());
                 ui.set_ram_ws_label(ram_ws.into());

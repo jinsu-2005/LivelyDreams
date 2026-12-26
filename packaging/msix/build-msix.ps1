@@ -9,9 +9,9 @@
     Directory containing the compiled x64 release binaries.
     Defaults to ..\..\target\release relative to this script.
 .PARAMETER OutputPath
-    Output .msix file path. Defaults to ..\..\release\LivelyDreams-0.4.0-x64.msix.
+    Output .msix file path. Defaults to ..\..\release\LivelyDreams-1.0.0-x64.msix.
 .PARAMETER Version
-    4-part MSIX version string (e.g. 0.4.0.0). Overrides AppxManifest Version in staging.
+    4-part MSIX version string (e.g. 1.0.0.0). Overrides AppxManifest Version in staging.
 .PARAMETER IdentityName
     Optional Partner Center Package/Identity/Name override.
 .PARAMETER Publisher
@@ -49,7 +49,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     if ($cargoToml -match '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {
         $Version = "$($Matches[1]).0"
     } else {
-        $Version = "0.4.0.0"
+        $Version = "1.0.0.0"
     }
 }
 $ShortVer = ($Version -split '\.')[0..2] -join '.'

@@ -447,10 +447,45 @@ fn parse_project_json_as_lively_info(raw: &str) -> Option<LivelyInfoManifest> {
     })
 }
 
+fn parse_sucrose_info_as_lively_info(raw: &str) -> Option<LivelyInfoManifest> {
+    let clean = sanitize_relaxed_json(raw);
+    let val: serde_json::Value = serde_json::from_str(&clean).ok()?;
+    let obj = val.as_object()?;
+    let get_str = |keys: &[&str]| -> Option<String> {
+        for k in keys {
+            if let Some(s) = obj.get(*k).and_then(|v| v.as_str()) {
+                if !s.trim().is_empty() {
+                    return Some(s.trim().to_string());
+                }
+            }
+        }
+        None
+    };
+    let title = get_str(&["Title", "title"]);
+    let desc = get_str(&["Description", "description"]);
+    let file_name = get_str(&["Source", "source", "FileName", "fileName", "File", "file"]);
+    let thumbnail = get_str(&["Thumbnail", "thumbnail"]);
+    let preview = get_str(&["Preview", "preview"]);
+    let arguments = get_str(&["Arguments", "arguments"]);
+    Some(LivelyInfoManifest {
+        title,
+        desc,
+        file_name,
+        arguments,
+        thumbnail,
+        preview,
+    })
+}
+
 fn read_lively_info_dir(dir: &Path) -> Option<LivelyInfoManifest> {
     if let Ok(raw) = fs::read_to_string(dir.join("LivelyInfo.json")) {
         let clean = sanitize_relaxed_json(&raw);
         if let Ok(info) = serde_json::from_str::<LivelyInfoManifest>(&clean) {
+            return Some(info);
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(dir.join("SucroseInfo.json")) {
+        if let Some(info) = parse_sucrose_info_as_lively_info(&raw) {
             return Some(info);
         }
     }
@@ -462,12 +497,18 @@ fn read_lively_info_dir(dir: &Path) -> Option<LivelyInfoManifest> {
 
 fn read_lively_info_zip(archive: &mut ZipArchive<File>) -> Option<LivelyInfoManifest> {
     let mut lively_target: Option<String> = None;
+    let mut sucrose_target: Option<String> = None;
     let mut we_target: Option<String> = None;
     for name in archive.file_names() {
         let lower = name.replace('\\', "/").to_ascii_lowercase();
         if lower == "livelyinfo.json" || lower.ends_with("/livelyinfo.json") {
             lively_target = Some(name.to_string());
             break;
+        }
+        if sucrose_target.is_none()
+            && (lower == "sucroseinfo.json" || lower.ends_with("/sucroseinfo.json"))
+        {
+            sucrose_target = Some(name.to_string());
         }
         if we_target.is_none() && (lower == "project.json" || lower.ends_with("/project.json")) {
             we_target = Some(name.to_string());
@@ -479,6 +520,16 @@ fn read_lively_info_zip(archive: &mut ZipArchive<File>) -> Option<LivelyInfoMani
             if item.read_to_string(&mut s).is_ok() {
                 let clean = sanitize_relaxed_json(&s);
                 if let Ok(info) = serde_json::from_str::<LivelyInfoManifest>(&clean) {
+                    return Some(info);
+                }
+            }
+        }
+    }
+    if let Some(target) = sucrose_target {
+        if let Ok(mut item) = archive.by_name(&target) {
+            let mut s = String::new();
+            if item.read_to_string(&mut s).is_ok() {
+                if let Some(info) = parse_sucrose_info_as_lively_info(&s) {
                     return Some(info);
                 }
             }
@@ -1368,8 +1419,9 @@ pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<(), String
 
 /// Loads customizable properties for a web wallpaper from:
 /// 1. Lively Wallpaper `LivelyProperties.json`,
-/// 2. Wallpaper Engine `project.json` (`general.properties`), or
-/// 3. DesktopHut WebGL `wallpaper.js` (+ optional `engine.js` common Lens/Clock/Quality controls)
+/// 2. Sucrose Wallpaper Engine `SucroseProperties.json`,
+/// 3. Wallpaper Engine `project.json` (`general.properties`), or
+/// 4. DesktopHut WebGL `wallpaper.js` (+ optional `engine.js` common Lens/Clock/Quality controls)
 /// from a folder or ZIP archive without full extraction!
 pub fn load_lively_properties(
     source: &str,
@@ -1378,6 +1430,23 @@ pub fn load_lively_properties(
     let path = Path::new(source);
     if let Some(raw) = read_named_json_from_source(path, "livelyproperties.json") {
         let props = parse_lively_properties_json_with_source(&raw, Some(path), overrides);
+        if !props.is_empty() {
+            return props;
+        }
+    }
+    if let Some(raw) = read_named_json_from_source(path, "sucroseproperties.json") {
+        let unwrapped = {
+            let clean = sanitize_relaxed_json(&raw);
+            serde_json::from_str::<serde_json::Value>(&clean)
+                .ok()
+                .and_then(|v| {
+                    v.get("PropertyList")
+                        .or_else(|| v.get("propertyList"))
+                        .and_then(|pl| serde_json::to_string(pl).ok())
+                })
+                .unwrap_or(raw)
+        };
+        let props = parse_lively_properties_json_with_source(&unwrapped, Some(path), overrides);
         if !props.is_empty() {
             return props;
         }
@@ -3306,6 +3375,35 @@ Wallpaper({
 
         fs::write(web_loud.join("index.html"), "<audio src='bgm.mp3'></audio>").unwrap();
         assert!(detect_web_has_audio(&web_loud));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_sucrose_info_and_properties_schema() {
+        let tmp = std::env::temp_dir().join("ld_core_sucrose_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("index.html"), "<html><body></body></html>").unwrap();
+        fs::write(
+            tmp.join("SucroseInfo.json"),
+            r#"{ "Title": "Sucrose Neon Grid", "Source": "index.html", "Thumbnail": "thumb.png" }"#,
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("SucroseProperties.json"),
+            r##"{ "PropertyList": { "speed": { "type": "slider", "text": "Grid Speed", "min": 1, "max": 10, "step": 1, "value": 4 }, "tint": { "type": "color", "text": "Accent", "value": "#34D399" } } }"##,
+        )
+        .unwrap();
+
+        let info = read_lively_info_dir(&tmp).expect("parse SucroseInfo.json");
+        assert_eq!(info.title.as_deref(), Some("Sucrose Neon Grid"));
+        assert_eq!(info.file_name.as_deref(), Some("index.html"));
+
+        let props = load_lively_properties(&tmp.to_string_lossy(), &HashMap::new());
+        assert_eq!(props.len(), 2);
+        assert_eq!(props[0].key, "speed");
+        assert_eq!(props[1].key, "tint");
 
         let _ = fs::remove_dir_all(&tmp);
     }
