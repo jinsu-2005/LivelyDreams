@@ -10,7 +10,7 @@
     <a href="https://github.com/jinsu-2005/LivelyDreams-Gallery"><img src="https://img.shields.io/badge/discover-gallery-34D399?style=flat-square" alt="Discover Gallery" /></a>
   </p>
 
-  <img src="docs/screenshots/hero-dark.png" alt="LivelyDreams v1.0.0" width="900" />
+  <img src="docs/media/readme-demo.gif" alt="LivelyDreams live Windows 11 desktop demo" width="820" />
 </div>
 
 ---
@@ -18,11 +18,11 @@
 ## Why LivelyDreams
 
 - **0% GPU when hidden** — Auto-pauses on maximized apps, File Explorer, snapped split windows, fullscreen games, display off, and sleep.
-- **Native Rust engine** — DXVA hardware video decoding (D3D11 down to D3D10 for older laptops), DirectComposition overlays, and ~2 MB RAM when paused.
-- **0 MB Studio on close** — Close the UI completely while `LivelyDreamsEngine.exe` stays silent in the system tray.
-- **Native video FPS & 1080p optimizer** — Match original video FPS, adjust speed up to `8x`, grade colors live, or downscale 4K to 1080p H.264 natively.
-- **Universal web wallpapers** — Supports **Lively**, **Wallpaper Engine (Web)**, **DesktopHut**, **Sucrose**, and standard HTML5/WebGL ZIPs with 64-band WASAPI audio reactivity.
-- **Windows 11 UI & Themes** — Collapsible icon rail, Dark & Light modes, curated + online themes, 6 custom app icons, and a custom Direct2D Fluent tray menu.
+- **Native Rust engine** — Hardware DXVA video decoding (D3D11 down to D3D10 for older laptops), DirectComposition overlays, and ~11 MB live RAM (~2 MB when paused).
+- **Close Studio to 0 MB RAM** — Exit the UI completely while `LivelyDreamsEngine.exe` stays silent in the system tray.
+- **Bring your own video** — Drop MP4, WebM, MKV, MOV, or GIF files. Match native FPS, link huge movie files with 0 MB cloned, tune speed up to `8x`, and grade colors live.
+- **Universal web wallpapers** — Drop any HTML5, WebGL, Canvas, audio-reactive scene, or community ZIP/folder with 64-band WASAPI audio and auto-detected controls.
+- **Built-in Discover Gallery** — Stream and apply community wallpapers directly from [`LivelyDreams-Gallery`](https://github.com/jinsu-2005/LivelyDreams-Gallery) with live hover previews and SHA-256 verification.
 
 ---
 
@@ -30,12 +30,12 @@
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/collapsed-rail.png" alt="Condensed Icon Rail" /><br /><sub>Condensed Icon Rail</sub></td>
-    <td><img src="docs/screenshots/light-mode.png" alt="Clean Light Mode" /><br /><sub>Clean Light Mode</sub></td>
+    <td><img src="docs/media/01-hero-desktop.jpg" alt="Live Interactive Desktop" /><br /><sub>Interactive WebGL Desktop (11.8 MB RAM · 0.0% GPU)</sub></td>
+    <td><img src="docs/media/02-video-dxva.jpg" alt="4K DXVA Video Library" /><br /><sub>4K Hardware DXVA Video Wallpapers</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/discover.png" alt="Discover Gallery" /><br /><sub>Live Discover Gallery</sub></td>
-    <td><img src="docs/screenshots/themes.png" alt="Themes Studio" /><br /><sub>Themes Studio &amp; App Icons</sub></td>
+    <td><img src="docs/media/03-interactive-webgl.jpg" alt="Universal WebGL Wallpapers" /><br /><sub>Interactive WebGL Scenes &amp; Live Clocks</sub></td>
+    <td><img src="docs/media/04-discover-gallery.jpg" alt="Live Discover Gallery" /><br /><sub>Built-In Discover Gallery with Live Previews</sub></td>
   </tr>
 </table>
 
@@ -45,14 +45,14 @@
 
 - **Windows Installer (Recommended):** [LivelyDreams-1.0.0-Windows-x64-Setup.exe](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.0/LivelyDreams-1.0.0-Windows-x64-Setup.exe)
 - **Portable ZIP:** [LivelyDreams-1.0.0-Windows-x64-Portable.zip](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.0/LivelyDreams-1.0.0-Windows-x64-Portable.zip)
-- **Microsoft Store / MSIX:** [v1.0.0 Release Assets](https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.0) · Store manifest in [`packaging/msix/`](packaging/msix/)
+- **Microsoft Store / MSIX:** [v1.0.0 Release Assets](https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.0) · Store manifest in [`packaging/msix/`](packaging/msix/) · Store submission pack in [`media/ms-store/`](media/ms-store/)
 
 ---
 
-## Discover Gallery & Web Compatibility
+## Discover Gallery & Web Creator Docs
 
-- **Community Gallery:** Browse or submit free wallpapers & themes at [**jinsu-2005/LivelyDreams-Gallery**](https://github.com/jinsu-2005/LivelyDreams-Gallery) (synced directly into the app's **Discover** tab with SHA-256 verification and hover previews).
-- **Creator Guide & Format Report:** See [`docs/WEB_WALLPAPER_COMPATIBILITY.md`](docs/WEB_WALLPAPER_COMPATIBILITY.md) for Lively, Wallpaper Engine, DesktopHut, and Sucrose ZIP schemas.
+- **Community Gallery:** Browse or submit free wallpapers & themes at [**jinsu-2005/LivelyDreams-Gallery**](https://github.com/jinsu-2005/LivelyDreams-Gallery).
+- **Web Wallpaper Specification & Compatibility Report:** See [`docs/WEB_WALLPAPER_COMPATIBILITY.md`](docs/WEB_WALLPAPER_COMPATIBILITY.md).
 
 ---
 

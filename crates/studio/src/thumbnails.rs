@@ -504,46 +504,65 @@ fn save_anim_cache(id: &str, preview: &AnimatedPreview) {
 /// Performs ONE seek into the clip, then decodes frames sequentially in stream order,
 /// capturing `max_frames` frames paced at `target_fps` (e.g. 28 frames @ 10 FPS = 2.8s smooth loop!)
 /// rather than erratic sparse timestamp jumps across the entire video.
-fn extract_video_continuous_clip_mf(
+/// Captures a crisp continuous clip (and optional 640×360 poster from the very first decoded frame
+/// in a single pass!) with a hard wall-clock deadline so huge/exotic movie files never hang import.
+fn extract_video_continuous_clip_with_poster_mf(
     path: &str,
     dst_w: u32,
     dst_h: u32,
     max_frames: usize,
     target_fps: f64,
+    poster_size: Option<(u32, u32)>,
+    max_duration: std::time::Duration,
     is_cancelled: &dyn Fn() -> bool,
-) -> Option<AnimatedPreview> {
+) -> (Option<Vec<u8>>, Option<AnimatedPreview>) {
     if !Path::new(path).is_file() || is_cancelled() {
-        return None;
+        return (None, None);
     }
+    let deadline = std::time::Instant::now() + max_duration;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_err() {
-            return None;
+            return (None, None);
         }
 
-        let result = (|| -> Option<AnimatedPreview> {
+        let result = (|| -> (Option<Vec<u8>>, Option<AnimatedPreview>) {
             let mut attrs = None;
-            MFCreateAttributes(&mut attrs, 1).ok()?;
-            let attrs = attrs?;
+            if MFCreateAttributes(&mut attrs, 1).is_err() {
+                return (None, None);
+            }
+            let Some(attrs) = attrs else {
+                return (None, None);
+            };
             let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
 
             let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
-            let reader = MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), &attrs).ok()?;
+            let Ok(reader) = MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), &attrs) else {
+                return (None, None);
+            };
             let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
-            reader
+            if reader
                 .SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, true)
-                .ok()?;
+                .is_err()
+            {
+                return (None, None);
+            }
 
-            let out_type = MFCreateMediaType().ok()?;
+            let Ok(out_type) = MFCreateMediaType() else {
+                return (None, None);
+            };
             let _ = out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video);
             let _ = out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12);
-            reader
+            if reader
                 .SetCurrentMediaType(
                     MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
                     None,
                     &out_type,
                 )
-                .ok()?;
+                .is_err()
+            {
+                return (None, None);
+            }
 
             let mut src_w = 1920u32;
             let mut src_h = 1080u32;
@@ -559,7 +578,7 @@ fn extract_video_continuous_clip_mf(
                 }
             }
             if src_w < 16 || src_h < 16 {
-                return None;
+                return (None, None);
             }
 
             let dur_100ns: i64 = reader
@@ -576,9 +595,13 @@ fn extract_video_continuous_clip_mf(
                 .filter(|&d| d > 2_000_000)
                 .unwrap_or(100_000_000);
 
-            // Start at ~10% into the clip (capped at 1.2s) to skip dark intros, leaving plenty of clip to play smoothly.
+            // Smart keyframe seek:
+            // - Normal live wallpapers (<= 3 min): start at ~10% capped at 1.2s (skips brief fade-in)
+            // - Long movies (> 3 min): jump straight to ~8% (clamped 30s..90s) via keyframe index to skip black studio logos!
             let clip_need_100ns = ((max_frames as f64 / target_fps.max(4.0)) * 10_000_000.0) as i64;
-            let start_pos = if dur_100ns > clip_need_100ns + 12_000_000 {
+            let start_pos = if dur_100ns > 1_800_000_000 {
+                (dur_100ns / 12).clamp(300_000_000, 900_000_000)
+            } else if dur_100ns > clip_need_100ns + 12_000_000 {
                 (dur_100ns / 10).min(12_000_000)
             } else {
                 0
@@ -591,12 +614,13 @@ fn extract_video_continuous_clip_mf(
             let step_100ns = (10_000_000.0 / target_fps.clamp(6.0, 15.0)) as i64;
             let mut next_capture_ts: Option<i64> = None;
             let mut frames = Vec::with_capacity(max_frames);
+            let mut poster_rgba: Option<Vec<u8>> = None;
             let mut reads = 0usize;
             let max_reads = max_frames * 8 + 24;
 
             while frames.len() < max_frames && reads < max_reads {
-                if is_cancelled() {
-                    return None;
+                if is_cancelled() || std::time::Instant::now() >= deadline {
+                    break;
                 }
                 reads += 1;
                 let mut flags = 0u32;
@@ -643,6 +667,7 @@ fn extract_video_continuous_clip_mf(
 
                 if let Ok(buf) = sample.ConvertToContiguousBuffer() {
                     let mut extracted = None;
+                    let want_poster = poster_rgba.is_none();
                     if let Ok(buf2d) = buf.cast::<IMF2DBuffer>() {
                         let mut ptr = std::ptr::null_mut();
                         let mut pitch = 0i32;
@@ -656,6 +681,13 @@ fn extract_video_continuous_clip_mf(
                             extracted = Some(nv12_cover_to_rgba(
                                 nv12, src_w, src_h, stride, dst_w, dst_h,
                             ));
+                            if want_poster {
+                                if let Some((pw, ph)) = poster_size {
+                                    poster_rgba = Some(nv12_cover_to_rgba(
+                                        nv12, src_w, src_h, stride, pw, ph,
+                                    ));
+                                }
+                            }
                             let _ = buf2d.Unlock2D();
                         }
                     }
@@ -670,6 +702,13 @@ fn extract_video_continuous_clip_mf(
                                 extracted = Some(nv12_cover_to_rgba(
                                     nv12, src_w, src_h, stride, dst_w, dst_h,
                                 ));
+                                if want_poster {
+                                    if let Some((pw, ph)) = poster_size {
+                                        poster_rgba = Some(nv12_cover_to_rgba(
+                                            nv12, src_w, src_h, stride, pw, ph,
+                                        ));
+                                    }
+                                }
                             }
                             let _ = buf.Unlock();
                         }
@@ -680,17 +719,39 @@ fn extract_video_continuous_clip_mf(
                 }
             }
 
-            if frames.len() >= 2 {
+            let anim = if frames.len() >= 2 {
                 let frame_ms = (1000.0 / target_fps.clamp(6.0, 15.0)).round() as u32;
                 Some(AnimatedPreview { frames, frame_ms })
             } else {
                 None
-            }
+            };
+            (poster_rgba, anim)
         })();
 
         let _ = MFShutdown();
         result
     }
+}
+
+fn extract_video_continuous_clip_mf(
+    path: &str,
+    dst_w: u32,
+    dst_h: u32,
+    max_frames: usize,
+    target_fps: f64,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Option<AnimatedPreview> {
+    let (_, anim) = extract_video_continuous_clip_with_poster_mf(
+        path,
+        dst_w,
+        dst_h,
+        max_frames,
+        target_fps,
+        None,
+        std::time::Duration::from_secs(7),
+        is_cancelled,
+    );
+    anim
 }
 
 /// Native Windows Media Foundation 8-frame NV12 filmstrip extractor (ZERO FFmpeg, ~10ms total!).
@@ -1412,6 +1473,13 @@ pub fn capture_live_web_frames(
     Some((poster, anim))
 }
 
+fn is_external_video(source: &str, pkg_dir: &Path) -> bool {
+    Path::new(source)
+        .parent()
+        .map(|p| p != pkg_dir)
+        .unwrap_or(false)
+}
+
 /// Generates crisp `thumb.png` (`640×360`) AND animated `preview.gif` (`480×270`) directly inside
 /// a managed package folder (for BOTH Video AND Web wallpapers!) and updates `entry.thumb_file` / `preview_file`.
 pub fn generate_package_previews(pkg_dir: &Path, entry: &mut WallpaperEntry) {
@@ -1421,32 +1489,74 @@ pub fn generate_package_previews(pkg_dir: &Path, entry: &mut WallpaperEntry) {
     match entry.kind {
         WallpaperKind::Video => {
             let never = || false;
-            if let Some(preview) =
-                extract_video_continuous_clip_mf(&entry.source, ANIM_W, ANIM_H, 24, 10.0, &never)
-            {
-                let frames = preview.frames;
-                if !frames.is_empty() {
-                    if let Some(hi) = extract_video_filmstrip_mf(&entry.source, 640, 360, 1)
-                        .and_then(|mut v| v.pop())
-                    {
-                        if encode_png_wic(&thumb_out, 640, 360, &hi).is_ok() {
-                            entry.thumb_file = Some("thumb.png".into());
+            let file_bytes = fs::metadata(&entry.source).map(|m| m.len()).unwrap_or(0);
+            let is_large_file = file_bytes > crate::transcode::LARGE_VIDEO_SIZE_BYTES
+                || is_external_video(&entry.source, pkg_dir);
+            // Normal live wallpapers keep full smooth 24-frame @ 10 FPS previews;
+            // large movies (> 250 MB / linked) use a single-pass lean 14-frame @ 8 FPS clip
+            // with a strict 6s time budget so import stays snappy and never stalls!
+            let (max_frames, target_fps, budget_secs) = if is_large_file {
+                (14usize, 8.0f64, 6u64)
+            } else {
+                (24usize, 10.0f64, 10u64)
+            };
+            let (poster_640, preview_opt) = extract_video_continuous_clip_with_poster_mf(
+                &entry.source,
+                ANIM_W,
+                ANIM_H,
+                max_frames,
+                target_fps,
+                Some((640, 360)),
+                std::time::Duration::from_secs(budget_secs),
+                &never,
+            );
+            let mut got_thumb = false;
+            if let Some(hi) = poster_640 {
+                if encode_png_wic(&thumb_out, 640, 360, &hi).is_ok() {
+                    got_thumb = true;
+                }
+            }
+            if !got_thumb {
+                if let Some(preview) = &preview_opt {
+                    if let Some(first) = preview.frames.first() {
+                        if encode_png_wic(&thumb_out, ANIM_W, ANIM_H, first).is_ok() {
+                            got_thumb = true;
                         }
-                    } else if encode_png_wic(&thumb_out, ANIM_W, ANIM_H, &frames[0]).is_ok() {
-                        entry.thumb_file = Some("thumb.png".into());
                     }
-                    if frames.len() >= 2
-                        && encode_gif89a_to_file(
-                            &gif_out,
-                            ANIM_W as u16,
-                            ANIM_H as u16,
-                            &frames,
-                            (preview.frame_ms / 10).clamp(6, 15) as u16,
-                        )
-                        .is_ok()
-                    {
-                        entry.preview_file = Some("preview.gif".into());
+                }
+            }
+            // Guaranteed fallback: Windows Shell Thumbnail ensures exotic movie codecs still get a crisp poster!
+            if !got_thumb {
+                if let Some(shell_rgba) = extract_shell_thumbnail_cover(&entry.source, 640, 360) {
+                    if encode_png_wic(&thumb_out, 640, 360, &shell_rgba).is_ok() {
+                        got_thumb = true;
                     }
+                }
+            }
+            if got_thumb {
+                entry.thumb_file = Some(if is_external_video(&entry.source, pkg_dir) {
+                    thumb_out.display().to_string()
+                } else {
+                    "thumb.png".into()
+                });
+            }
+            if let Some(preview) = preview_opt {
+                let min_frames = if is_large_file { 4 } else { 2 };
+                if preview.frames.len() >= min_frames
+                    && encode_gif89a_to_file(
+                        &gif_out,
+                        ANIM_W as u16,
+                        ANIM_H as u16,
+                        &preview.frames,
+                        (preview.frame_ms / 10).clamp(6, 15) as u16,
+                    )
+                    .is_ok()
+                {
+                    entry.preview_file = Some(if is_external_video(&entry.source, pkg_dir) {
+                        gif_out.display().to_string()
+                    } else {
+                        "preview.gif".into()
+                    });
                 }
             }
         }

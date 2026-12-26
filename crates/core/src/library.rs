@@ -253,37 +253,82 @@ pub fn load_wallpaper_settings_at_dir(dir: &Path) -> Option<WallpaperCustomSetti
     serde_json::from_str(&raw).ok()
 }
 
+/// Locates a managed package folder inside `library_dir()` by its wallpaper `id`
+/// (supports both slug-named folders and linked external videos whose `source` lives outside `library_dir()`).
+pub fn find_managed_package_dir_by_id(id: &str) -> Option<PathBuf> {
+    let lib = library_dir();
+    let direct = lib.join(id);
+    if direct.join("manifest.json").is_file() {
+        return Some(direct);
+    }
+    let rd = fs::read_dir(&lib).ok()?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let mp = p.join("manifest.json");
+        if let Ok(raw) = fs::read_to_string(&mp) {
+            if let Ok(m) = serde_json::from_str::<ManagedWallpaperManifest>(&raw) {
+                if m.id == id {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn wallpaper_settings_file_path(wallpaper_id: &str) -> PathBuf {
-    library_dir().join(wallpaper_id).join("settings.json")
+    find_managed_package_dir_by_id(wallpaper_id)
+        .unwrap_or_else(|| library_dir().join(wallpaper_id))
+        .join("settings.json")
 }
 
 pub fn save_wallpaper_settings_file(
     wallpaper_id: &str,
     settings: &WallpaperCustomSettings,
 ) -> io::Result<()> {
-    let dir = library_dir().join(wallpaper_id);
+    let dir = find_managed_package_dir_by_id(wallpaper_id)
+        .unwrap_or_else(|| library_dir().join(wallpaper_id));
     save_wallpaper_settings_at_dir(&dir, settings)
 }
 
 pub fn load_wallpaper_settings_file(wallpaper_id: &str) -> Option<WallpaperCustomSettings> {
-    load_wallpaper_settings_at_dir(&library_dir().join(wallpaper_id))
+    let dir = find_managed_package_dir_by_id(wallpaper_id)
+        .unwrap_or_else(|| library_dir().join(wallpaper_id));
+    load_wallpaper_settings_at_dir(&dir)
 }
 
 /// Removes a managed wallpaper package + all its caches (`WebCache`, `VideoCache`, `ThumbCache`).
+/// For linked external videos (large movies), ONLY the tiny metadata folder inside `library_dir()`
+/// is removed—the user's external video file is NEVER touched.
 pub fn delete_managed_wallpaper(entry: &WallpaperEntry) {
     if entry.managed {
         let lib = library_dir();
         let lib_canon = fs::canonicalize(&lib).ok();
-        let candidate = package_dir_for_source(&entry.source)
-            .unwrap_or_else(|| lib.join(&entry.id));
-        if candidate.is_dir() {
-            let safe_inside_lib = match (&lib_canon, fs::canonicalize(&candidate).ok()) {
+        let is_safe_child = |cand: &Path| -> bool {
+            if !cand.is_dir() {
+                return false;
+            }
+            match (&lib_canon, fs::canonicalize(cand).ok()) {
                 (Some(lc), Some(cc)) => cc.parent() == Some(lc.as_path()),
                 _ => false,
-            };
-            if safe_inside_lib {
-                let _ = fs::remove_dir_all(&candidate);
             }
+        };
+        let target = package_dir_for_source(&entry.source)
+            .filter(|c| is_safe_child(c))
+            .or_else(|| find_managed_package_dir_by_id(&entry.id).filter(|c| is_safe_child(c)))
+            .or_else(|| {
+                let fallback = lib.join(&entry.id);
+                if is_safe_child(&fallback) {
+                    Some(fallback)
+                } else {
+                    None
+                }
+            });
+        if let Some(candidate) = target {
+            let _ = fs::remove_dir_all(&candidate);
         }
     }
     let _ = fs::remove_dir_all(web_cache_dir().join(&entry.id));
@@ -385,6 +430,23 @@ fn classify_managed_package(dir: &Path) -> Option<WallpaperEntry> {
     } else {
         false
     };
+    // When a large video is linked externally (outside `dir`), resolve relative `thumb.png` /
+    // `preview.gif` to absolute paths inside `dir` so thumbnails & hover previews stay inside
+    // the tiny managed package folder without touching the user's original Movies folder!
+    let is_external_linked = m.kind == WallpaperKind::Video
+        && payload_path.parent().map(|p| p != dir).unwrap_or(false);
+    let resolve_pkg_asset = |rel: Option<String>| -> Option<String> {
+        let r = rel?;
+        if !is_external_linked {
+            return Some(r);
+        }
+        let cand = dir.join(&r);
+        if cand.is_file() {
+            Some(strip_verbatim_prefix(&cand))
+        } else {
+            Some(r)
+        }
+    };
     Some(WallpaperEntry {
         id: m.id,
         name: m.name,
@@ -401,8 +463,8 @@ fn classify_managed_package(dir: &Path) -> Option<WallpaperEntry> {
         favorite: false,
         accent_hex: accent.into(),
         entry_file,
-        thumb_file: m.thumb_file,
-        preview_file: m.preview_file,
+        thumb_file: resolve_pkg_asset(m.thumb_file),
+        preview_file: resolve_pkg_asset(m.preview_file),
         managed: true,
         is_interactive,
     })
@@ -3406,5 +3468,66 @@ Wallpaper({
         assert_eq!(props[1].key, "tint");
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn linked_external_video_manifest_and_safe_delete() {
+        let _guard = crate::HOME_ENV_LOCK.lock().unwrap();
+        let tmp_home = std::env::temp_dir().join("ld_core_linked_movie_home");
+        let tmp_movies = std::env::temp_dir().join("ld_core_linked_movie_ext");
+        let _ = fs::remove_dir_all(&tmp_home);
+        let _ = fs::remove_dir_all(&tmp_movies);
+        fs::create_dir_all(&tmp_home).unwrap();
+        fs::create_dir_all(&tmp_movies).unwrap();
+
+        let prev_home = std::env::var("LIVELYDREAMS_HOME").ok();
+        std::env::set_var("LIVELYDREAMS_HOME", &tmp_home);
+        crate::set_active_library_dir_override(None);
+
+        let ext_movie = tmp_movies.join("Epic Movie.mp4");
+        fs::write(&ext_movie, b"fake-movie-bytes").unwrap();
+
+        let (pkg_id, pkg_dir) = create_managed_package_dir("Epic Movie").unwrap();
+        fs::write(pkg_dir.join("thumb.png"), b"png").unwrap();
+        fs::write(pkg_dir.join("preview.gif"), b"gif").unwrap();
+        save_wallpaper_manifest(
+            &pkg_dir,
+            &ManagedWallpaperManifest {
+                id: pkg_id.clone(),
+                name: "Epic Movie".into(),
+                kind: WallpaperKind::Video,
+                payload_file: ext_movie.display().to_string(),
+                entry_file: None,
+                thumb_file: Some("thumb.png".into()),
+                preview_file: Some("preview.gif".into()),
+                codec_label: "MP4 · Linked".into(),
+                resolution: "1920x1080 · 2.1 GB".into(),
+                is_interactive: false,
+            },
+        )
+        .unwrap();
+
+        let entry = classify_managed_package(&pkg_dir).expect("classify linked movie");
+        assert_eq!(PathBuf::from(&entry.source), ext_movie);
+        assert_eq!(
+            PathBuf::from(entry.thumb_file.as_deref().unwrap()),
+            pkg_dir.join("thumb.png")
+        );
+        assert_eq!(
+            PathBuf::from(entry.preview_file.as_deref().unwrap()),
+            pkg_dir.join("preview.gif")
+        );
+
+        // Deleting from library MUST remove ONLY the metadata folder, NEVER the external movie!
+        delete_managed_wallpaper(&entry);
+        assert!(!pkg_dir.exists(), "metadata folder should be deleted");
+        assert!(ext_movie.is_file(), "external movie MUST survive delete!");
+
+        match prev_home {
+            Some(v) => std::env::set_var("LIVELYDREAMS_HOME", v),
+            None => std::env::remove_var("LIVELYDREAMS_HOME"),
+        }
+        let _ = fs::remove_dir_all(&tmp_home);
+        let _ = fs::remove_dir_all(&tmp_movies);
     }
 }

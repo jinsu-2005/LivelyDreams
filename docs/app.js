@@ -2,9 +2,9 @@ const CATALOG_URL = "https://jinsu-2005.github.io/LivelyDreams-Gallery/catalog.j
 const GALLERY_REPO = "https://github.com/jinsu-2005/LivelyDreams-Gallery";
 
 const FALLBACK_ITEMS = [
-  { id: "aurora-silk", title: "Aurora Silk", category: "Interactive", thumb_url: "screenshots/hero-dark.png", preview_url: "" },
-  { id: "neon-pulse-spectrum", title: "Neon Pulse Spectrum", category: "Audio Reactive", thumb_url: "screenshots/discover.png", preview_url: "" },
-  { id: "cyber-horizon", title: "Cyber Horizon", category: "Shaders", thumb_url: "screenshots/collapsed-rail.png", preview_url: "" }
+  { id: "aurora-silk", title: "Aurora Silk", category: "Interactive", thumb_url: "media/01-hero-desktop.jpg", preview_url: "" },
+  { id: "neon-pulse-spectrum", title: "Neon Pulse Spectrum", category: "Audio Reactive", thumb_url: "media/03-interactive-webgl.jpg", preview_url: "" },
+  { id: "cyber-horizon", title: "Cyber Horizon", category: "Shaders", thumb_url: "media/04-discover-gallery.jpg", preview_url: "" }
 ];
 
 // Mobile nav drawer
@@ -29,18 +29,79 @@ if (menuToggle && mobileDrawer) {
   });
 }
 
-// Hero preview switcher
+// Hero video / still switcher + play/pause control
+const heroVideo = document.getElementById("hero-video");
 const heroImg = document.getElementById("hero-shot");
+const playToggle = document.getElementById("hero-play-toggle");
+const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function syncHeroPlayIcon() {
+  if (!playToggle || !heroVideo) return;
+  const paused = heroVideo.paused;
+  const pauseIcon = playToggle.querySelector(".icon-pause");
+  const playIcon = playToggle.querySelector(".icon-play");
+  if (pauseIcon) pauseIcon.hidden = paused;
+  if (playIcon) playIcon.hidden = !paused;
+  playToggle.setAttribute("aria-label", paused ? "Play demo video" : "Pause demo video");
+}
+
+if (heroVideo && reducedMotion) {
+  heroVideo.pause();
+  syncHeroPlayIcon();
+}
+
+if (playToggle && heroVideo) {
+  playToggle.addEventListener("click", () => {
+    if (heroVideo.paused) {
+      heroVideo.play().catch(() => {});
+    } else {
+      heroVideo.pause();
+    }
+    syncHeroPlayIcon();
+  });
+  heroVideo.addEventListener("play", syncHeroPlayIcon);
+  heroVideo.addEventListener("pause", syncHeroPlayIcon);
+}
+
 document.querySelectorAll(".stage-tab").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".stage-tab").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
-    if (heroImg) {
-      heroImg.src = btn.dataset.src;
-      heroImg.alt = btn.dataset.alt || "LivelyDreams preview";
+    const mode = btn.dataset.mode;
+    if (mode === "still") {
+      if (heroVideo) { heroVideo.pause(); heroVideo.hidden = true; }
+      if (playToggle) playToggle.hidden = true;
+      if (heroImg) heroImg.hidden = false;
+    } else {
+      if (heroImg) heroImg.hidden = true;
+      if (heroVideo) {
+        heroVideo.hidden = false;
+        if (!reducedMotion) heroVideo.play().catch(() => {});
+      }
+      if (playToggle) playToggle.hidden = false;
+      syncHeroPlayIcon();
     }
   });
 });
+
+// Auto-pause bento showcase videos when scrolled off-screen to keep page GPU near 0%
+const autoVideos = document.querySelectorAll(".auto-video");
+if ("IntersectionObserver" in window && autoVideos.length) {
+  const vidIo = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((e) => {
+        const v = e.target;
+        if (e.isIntersecting && !reducedMotion) {
+          v.play().catch(() => {});
+        } else {
+          v.pause();
+        }
+      });
+    },
+    { threshold: 0.15 }
+  );
+  autoVideos.forEach((v) => vidIo.observe(v));
+}
 
 // Subtle scroll reveal
 const revealEls = document.querySelectorAll(".reveal");

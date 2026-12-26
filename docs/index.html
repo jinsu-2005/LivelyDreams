@@ -20,9 +20,8 @@
       </a>
 
       <div class="nav-links" id="nav-links">
-        <a href="#features">Features</a>
+        <a href="#features">Why LivelyDreams</a>
         <a href="#discover">Discover</a>
-        <a href="#formats">Formats</a>
         <a href="#download">Download</a>
         <a href="https://github.com/jinsu-2005/LivelyDreams" target="_blank" rel="noopener">GitHub</a>
       </div>
@@ -39,9 +38,8 @@
       </div>
     </nav>
     <div class="mobile-drawer" id="mobile-drawer" hidden>
-      <a href="#features">Features</a>
+      <a href="#features">Why LivelyDreams</a>
       <a href="#discover">Discover</a>
-      <a href="#formats">Formats</a>
       <a href="#download">Download</a>
       <a href="https://github.com/jinsu-2005/LivelyDreams" target="_blank" rel="noopener">GitHub</a>
       <a href="https://github.com/jinsu-2005/LivelyDreams-Gallery" target="_blank" rel="noopener">Discover Gallery</a>
@@ -69,12 +67,18 @@
 
         <div class="hero-stage reveal">
           <div class="stage-frame">
-            <img id="hero-shot" src="screenshots/hero-dark.png" alt="LivelyDreams v1.0.0 Studio interface" width="1525" height="950" />
+            <video id="hero-video" class="stage-media" autoplay muted loop playsinline preload="metadata" poster="media/hero-poster.jpg">
+              <source src="media/hero-showcase.mp4" type="video/mp4" />
+            </video>
+            <img id="hero-shot" class="stage-media" src="media/desktop-hero.jpg" alt="LivelyDreams running live on Windows 11 desktop" hidden />
+            <button class="video-toggle" id="hero-play-toggle" type="button" aria-label="Pause demo video" title="Pause / Play">
+              <svg class="icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+              <svg class="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" hidden><polygon points="6,4 20,12 6,20"/></svg>
+            </button>
           </div>
-          <div class="stage-tabs" role="tablist" aria-label="Interface previews">
-            <button class="stage-tab active" data-src="screenshots/hero-dark.png" data-alt="LivelyDreams Dark Mode">Dark</button>
-            <button class="stage-tab" data-src="screenshots/collapsed-rail.png" data-alt="LivelyDreams Condensed Icon Rail">Compact Rail</button>
-            <button class="stage-tab" data-src="screenshots/light-mode.png" data-alt="LivelyDreams Clean Light Mode">Light</button>
+          <div class="stage-tabs" role="tablist" aria-label="Hero preview mode">
+            <button class="stage-tab active" data-mode="video">Live Demo</button>
+            <button class="stage-tab" data-mode="still">Desktop Still</button>
           </div>
         </div>
       </div>
@@ -88,71 +92,77 @@
           <span class="metric-lbl">Auto-paused when desktop is covered</span>
         </div>
         <div class="metric-item">
-          <span class="metric-val">~2 MB</span>
-          <span class="metric-lbl">Engine RAM while suspended</span>
+          <span class="metric-val">~11 MB</span>
+          <span class="metric-lbl">Live engine RAM in action</span>
         </div>
         <div class="metric-item">
-          <span class="metric-val">Native FPS</span>
-          <span class="metric-lbl">DXVA hardware video &amp; 1080p optimizer</span>
+          <span class="metric-val">0 MB UI</span>
+          <span class="metric-lbl">Studio exits cleanly on close</span>
         </div>
         <div class="metric-item">
           <span class="metric-val">GPL-3.0</span>
-          <span class="metric-lbl">Free, open source, no telemetry</span>
+          <span class="metric-lbl">Free, open source, offline-first</span>
         </div>
       </div>
     </section>
 
-    <!-- ASYMMETRIC BENTO SHOWCASE -->
+    <!-- CORE PILLARS BENTO -->
     <section class="section" id="features">
       <div class="container">
         <div class="sec-head">
-          <h2>Built for speed and clarity.</h2>
-          <p>Close Studio to 0 MB RAM while the native background engine handles your desktop.</p>
+          <h2>Low memory. Universal live wallpapers.</h2>
+          <p>Hardware DXVA video, interactive web scenes, and instant auto-pause in native Rust.</p>
         </div>
 
         <div class="bento-grid">
           <article class="bento-card bento-wide reveal">
             <div class="bento-media">
-              <img src="screenshots/collapsed-rail.png" alt="Collapsible hamburger icon rail" loading="lazy" />
+              <video class="auto-video" autoplay muted loop playsinline preload="none" poster="media/demo-videos-poster.jpg">
+                <source src="media/demo-videos.mp4" type="video/mp4" />
+              </video>
             </div>
             <div class="bento-body">
-              <h3>Condensed Icon Rail</h3>
-              <p>Collapse navigation into a slim icon bar with hover tooltips and pinned engine status.</p>
+              <h3>Bring Your Own Video</h3>
+              <p>Drop MP4, WebM, MKV, MOV, or GIF files. Match native FPS, link huge movie files with 0 MB cloned, and tune speed up to 8x.</p>
             </div>
           </article>
 
           <article class="bento-card bento-narrow reveal">
             <div class="bento-media">
-              <img src="screenshots/themes.png" alt="Themes Studio with custom app icons" loading="lazy" />
+              <video class="auto-video" autoplay muted loop playsinline preload="none" poster="media/demo-zero-ram-poster.jpg">
+                <source src="media/demo-zero-ram.mp4" type="video/mp4" />
+              </video>
             </div>
             <div class="bento-body">
-              <h3>Themes &amp; App Icons</h3>
-              <p>True Dark, Clean Light, curated palettes, online themes, and 6 icon styles.</p>
+              <h3>Close Studio to 0 MB RAM</h3>
+              <p>Close the app window anytime—your live desktop keeps gliding silently in the background.</p>
             </div>
           </article>
 
-          <article class="bento-card bento-narrow reveal">
-            <div class="bento-media">
-              <img src="screenshots/customize-fps.png" alt="Customize modal with native video FPS" loading="lazy" />
-            </div>
-            <div class="bento-body">
-              <h3>Native FPS &amp; Tuning</h3>
-              <p>Match source video FPS, adjust speed up to 8x, grade colors, or optimize 4K to 1080p.</p>
-            </div>
-          </article>
-
-          <article class="bento-card bento-wide bento-tinted reveal">
+          <article class="bento-card bento-narrow bento-tinted reveal">
             <div class="engine-flow" aria-hidden="true">
               <div class="flow-pill active"><span></span>Maximized App / Explorer</div>
               <div class="flow-pill active"><span></span>Snapped Split Windows</div>
               <div class="flow-pill active"><span></span>Fullscreen Game</div>
               <div class="flow-pill active"><span></span>Display Off &amp; Sleep</div>
               <div class="flow-pill active"><span></span>Battery 15 FPS Cap</div>
-              <div class="flow-result">0% GPU · Surfaces Released</div>
+              <div class="flow-result">0% GPU · ~2 MB Suspended</div>
             </div>
             <div class="bento-body">
               <h3>Zero-Waste Auto-Pause</h3>
-              <p>Detects maximized apps, File Explorer, tiled windows, sleep, and screen off automatically.</p>
+              <p>Pauses rendering automatically the instant apps cover your desktop or a game launches.</p>
+            </div>
+          </article>
+
+          <article class="bento-card bento-wide reveal">
+            <div class="bento-media">
+              <video class="auto-video" autoplay muted loop playsinline preload="none" poster="media/demo-web-poster.jpg">
+                <source src="media/demo-web.mp4" type="video/mp4" />
+              </video>
+            </div>
+            <div class="bento-body">
+              <h3>Universal Web &amp; Interactive Wallpapers</h3>
+              <p>Drop any HTML5, WebGL, Canvas, audio-reactive scene, or web ZIP/folder—controls, 64-band audio, and previews work automatically.</p>
             </div>
           </article>
         </div>
@@ -192,48 +202,8 @@
       </div>
     </section>
 
-    <!-- UNIVERSAL COMPATIBILITY -->
-    <section class="section" id="formats">
-      <div class="container">
-        <div class="sec-head">
-          <h2>Works with your existing packs.</h2>
-          <p>Drop a video, GIF, HTML folder, or community ZIP straight onto LivelyDreams.</p>
-        </div>
-
-        <div class="compat-strip">
-          <div class="compat-item">
-            <strong>Lively Wallpaper</strong>
-            <span>LivelyInfo · LivelyProperties · Audio &amp; Pause</span>
-          </div>
-          <div class="compat-item">
-            <strong>Wallpaper Engine</strong>
-            <span>project.json · User Properties · Audio</span>
-          </div>
-          <div class="compat-item">
-            <strong>DesktopHut</strong>
-            <span>WebGL ZIP · wallpaper.js · window.dh</span>
-          </div>
-          <div class="compat-item">
-            <strong>Sucrose</strong>
-            <span>SucroseInfo · SucroseProperties · Audio</span>
-          </div>
-          <div class="compat-item">
-            <strong>Video &amp; Media</strong>
-            <span>MP4 · WebM · MKV · MOV · GIF · PNG</span>
-          </div>
-        </div>
-
-        <div class="compat-link-row">
-          <a class="text-link" href="https://github.com/jinsu-2005/LivelyDreams/blob/main/docs/WEB_WALLPAPER_COMPATIBILITY.md" target="_blank" rel="noopener">
-            Read Web Wallpaper Compatibility Report
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
-          </a>
-        </div>
-      </div>
-    </section>
-
     <!-- DOWNLOAD BAND -->
-    <section class="section section-alt" id="download">
+    <section class="section" id="download">
       <div class="container">
         <div class="sec-head">
           <h2>Get LivelyDreams v1.0.0</h2>

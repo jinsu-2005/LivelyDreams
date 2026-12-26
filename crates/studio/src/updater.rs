@@ -12,6 +12,7 @@ use windows::Win32::Networking::WinHttp::{
 pub struct ReleaseInfo {
     pub tag_name: String,
     pub published_date: String,
+    #[allow(dead_code)]
     pub body_summary: String,
     pub html_url: String,
     #[allow(dead_code)]

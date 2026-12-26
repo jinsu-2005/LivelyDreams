@@ -1826,7 +1826,8 @@ unsafe extern "system" fn engine_msg_wnd_proc(
                             last_wp_name,
                             fps_limit: rt.config.suspension.global_fps_limit,
                             show_resource_stats: rt.config.show_resource_stats,
-                            playlist_enabled: rt.config.playlist.enabled,
+                            playlist_enabled: rt.config.playlist.enabled
+                                && rt.config.playlist_candidate_count() >= 1,
                             ram_mb: snap.private_working_set_mb,
                             cpu_pct: snap.cpu_percent,
                             gpu_pct: snap.gpu_percent,

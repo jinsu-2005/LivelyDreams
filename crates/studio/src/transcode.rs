@@ -855,6 +855,91 @@ fn read_project_json_meta(dir: &Path) -> Option<(Option<String>, Option<String>)
     Some((title, file))
 }
 
+/// Thresholds above which an imported video is treated as a large video / movie and linked
+/// without cloning disk space by default (250 MB or 5 minutes).
+pub const LARGE_VIDEO_SIZE_BYTES: u64 = 250 * 1024 * 1024;
+pub const LARGE_VIDEO_DURATION_S: f64 = 300.0;
+
+pub fn is_large_video_file(path: &Path, duration_s: Option<f64>) -> bool {
+    let bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    bytes > LARGE_VIDEO_SIZE_BYTES || duration_s.unwrap_or(0.0) > LARGE_VIDEO_DURATION_S
+}
+
+/// Checks available disk space on the volume containing `target_dir` before cloning a file,
+/// keeping a 256 MB safety buffer so LivelyDreams can never fill up a user's drive.
+pub fn check_free_disk_space(target_dir: &Path, needed_bytes: u64) -> Result<(), String> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    if needed_bytes == 0 {
+        return Ok(());
+    }
+    let probe = if target_dir.exists() {
+        target_dir.to_path_buf()
+    } else {
+        target_dir
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| target_dir.to_path_buf())
+    };
+    let wide: Vec<u16> = probe
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut avail = 0u64;
+    let ok = unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut avail), None, None) };
+    if ok.is_ok() {
+        let headroom = 256u64 * 1024 * 1024;
+        let required = needed_bytes.saturating_add(headroom);
+        if avail < required {
+            let need_mb = needed_bytes as f64 / (1024.0 * 1024.0);
+            let avail_mb = avail as f64 / (1024.0 * 1024.0);
+            return Err(format!(
+                "Not enough disk space in library folder ({avail_mb:.0} MB free, need {need_mb:.0} MB + buffer). Choose Link Original instead."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn copy_file_with_progress(
+    src: &Path,
+    dst: &Path,
+    on_progress: &mut impl FnMut(f32, &str),
+) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let total = fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+    if let Some(parent) = dst.parent() {
+        check_free_disk_space(parent, total)?;
+    }
+    if total < 32 * 1024 * 1024 {
+        on_progress(0.45, "Copying video into library...");
+        fs::copy(src, dst).map_err(|e| format!("Copy video failed: {e}"))?;
+        return Ok(());
+    }
+    let mut reader = fs::File::open(src).map_err(|e| format!("Open video failed: {e}"))?;
+    let mut writer = fs::File::create(dst).map_err(|e| format!("Create destination failed: {e}"))?;
+    let mut buf = vec![0u8; 4 * 1024 * 1024];
+    let mut copied = 0u64;
+    let total_mb = total as f64 / (1024.0 * 1024.0);
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("Read failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n]).map_err(|e| {
+            let _ = fs::remove_file(dst);
+            format!("Write failed: {e}")
+        })?;
+        copied += n as u64;
+        let frac = (copied as f32 / total.max(1) as f32).clamp(0.0, 1.0);
+        let done_mb = copied as f64 / (1024.0 * 1024.0);
+        let msg = format!("Copying video ({done_mb:.0} / {total_mb:.0} MB)...");
+        on_progress(0.10 + frac * 0.74, &msg);
+    }
+    Ok(())
+}
+
 /// Imports a wallpaper file (`.mp4`/`.webm`/`.mkv`/`.mov`/`.zip`/`.html`/`.gif`/image)
 /// OR folder (Web wallpaper folder, single-video folder, or multi-video/collection folder)
 /// into clean individual managed folders inside the active library directory.
@@ -863,6 +948,7 @@ pub fn import_any_path_batch(
     preset: OptimizePreset,
     trim_start_s: f64,
     trim_end_s: f64,
+    link_large_video: bool,
     mut on_progress: impl FnMut(f32, &str),
 ) -> Result<Vec<WallpaperEntry>, String> {
     if source_path.is_dir() {
@@ -873,6 +959,7 @@ pub fn import_any_path_batch(
                 preset,
                 trim_start_s,
                 trim_end_s,
+                link_large_video,
                 on_progress,
             )?;
             return Ok(vec![one]);
@@ -917,14 +1004,17 @@ pub fn import_any_path_batch(
                 OptimizePreset::KeepOriginal,
                 0.0,
                 0.0,
+                link_large_video,
                 |p, m| on_progress(p, m),
             )?;
             if let Some(dir_name) = source_path.file_name().and_then(|s| s.to_str()) {
                 let title = humanize_label(dir_name);
                 if !title.is_empty() && entry.name != title {
                     entry.name = title;
-                    if let Some(pkg_dir) = Path::new(&entry.source).parent() {
-                        let _ = save_entry_manifest(pkg_dir, &entry);
+                    if let Some(pkg_dir) = studio_core::library::find_managed_package_dir_by_id(&entry.id)
+                        .or_else(|| Path::new(&entry.source).parent().map(|p| p.to_path_buf()))
+                    {
+                        let _ = save_entry_manifest(&pkg_dir, &entry);
                     }
                 }
             }
@@ -946,6 +1036,7 @@ pub fn import_any_path_batch(
                 OptimizePreset::KeepOriginal,
                 0.0,
                 0.0,
+                link_large_video,
                 |p, _| on_progress(base + p * span, &format!("Importing {}/{total}: {label}", i + 1)),
             ) {
                 results.push(entry);
@@ -963,6 +1054,7 @@ pub fn import_any_path_batch(
         preset,
         trim_start_s,
         trim_end_s,
+        link_large_video,
         on_progress,
     )?;
     Ok(vec![one])
@@ -981,13 +1073,14 @@ fn sanitize_web_package_json(pkg_dir: &Path) {
 }
 
 /// Imports ANY supported wallpaper file (`.mp4`/`.webm`/`.mkv`/`.mov`/`.zip`/`.html`/`.gif`/images)
-/// into the managed `<LibraryDir>\<slug-hash>\` package folder, copying/optimizing media AND
-/// generating crisp `thumb.png` + animated `preview.gif` + `LivelyInfo.json` + `manifest.json`!
+/// into the managed `<LibraryDir>\<slug-hash>\` package folder, linking large movies without cloning
+/// disk space when `link_large_video == true`, and generating crisp `thumb.png` + safe `preview.gif`!
 pub fn import_into_managed_library(
     source_path: &Path,
     preset: OptimizePreset,
     trim_start_s: f64,
     trim_end_s: f64,
+    link_large_video: bool,
     mut on_progress: impl FnMut(f32, &str),
 ) -> Result<WallpaperEntry, String> {
     if !source_path.exists() {
@@ -1134,40 +1227,70 @@ pub fn import_into_managed_library(
     let (pkg_id, pkg_dir) = create_managed_package_dir(&pkg_title_hint)
         .map_err(|e| format!("Create package dir failed: {e}"))?;
 
-    // 2. Video file (copy or hardware MF optimize/trim + auto preview.gif & thumb.png)
+    // 2. Video file (zero-clone link for large movies, or lossless copy/hardware optimize + auto preview.gif & thumb.png)
     if matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "mov" | "avi") {
-        let out_name = if preset == OptimizePreset::KeepOriginal
+        let probe_src = probe_video_info(source_path);
+        let should_link = link_large_video
+            && preset == OptimizePreset::KeepOriginal
             && trim_start_s <= 0.05
             && trim_end_s <= 0.05
-        {
-            format!("wallpaper.{ext}")
+            && is_large_video_file(source_path, probe_src.as_ref().map(|p| p.duration_s));
+
+        let final_vid = if should_link {
+            on_progress(0.35, "Linking original video (0 MB cloned)...");
+            fs::canonicalize(source_path)
+                .map(|p| PathBuf::from(clean_path_str(&p)))
+                .unwrap_or_else(|_| source_path.to_path_buf())
         } else {
-            "wallpaper.mp4".to_string()
+            let out_name = if preset == OptimizePreset::KeepOriginal
+                && trim_start_s <= 0.05
+                && trim_end_s <= 0.05
+            {
+                format!("wallpaper.{ext}")
+            } else {
+                "wallpaper.mp4".to_string()
+            };
+            let dst = pkg_dir.join(out_name);
+            maybe_optimize_video(
+                source_path,
+                &dst,
+                preset,
+                trim_start_s,
+                trim_end_s,
+                &mut on_progress,
+            )?
         };
-        let dst = pkg_dir.join(out_name);
-        let final_vid = maybe_optimize_video(
-            source_path,
-            &dst,
-            preset,
-            trim_start_s,
-            trim_end_s,
-            &mut on_progress,
-        )?;
-        let probe = probe_video_info(&final_vid);
+        let probe = if should_link {
+            probe_src.or_else(|| probe_video_info(&final_vid))
+        } else {
+            probe_video_info(&final_vid)
+        };
+        let res_label = probe
+            .as_ref()
+            .map(|p| {
+                let sz = if p.size_mb >= 1024.0 {
+                    format!("{:.2} GB", p.size_mb / 1024.0)
+                } else {
+                    format!("{:.1} MB", p.size_mb)
+                };
+                format!("{}x{} · {sz}", p.width, p.height)
+            })
+            .unwrap_or_else(|| "Video".into());
         let mut entry = WallpaperEntry {
             id: pkg_id.clone(),
             name: humanize_label(stem),
             kind: WallpaperKind::Video,
-            source: final_vid.display().to_string(),
-            codec_label: match preset {
-                OptimizePreset::Hd1080p30 => "MP4 · 1080p DXVA".into(),
-                OptimizePreset::Eco720p24 => "MP4 · 720p Eco".into(),
-                OptimizePreset::KeepOriginal => format!("{} · DXVA", ext.to_ascii_uppercase()),
+            source: clean_path_str(&final_vid),
+            codec_label: if should_link {
+                format!("{} · DXVA · Linked", ext.to_ascii_uppercase())
+            } else {
+                match preset {
+                    OptimizePreset::Hd1080p30 => "MP4 · 1080p DXVA".into(),
+                    OptimizePreset::Eco720p24 => "MP4 · 720p Eco".into(),
+                    OptimizePreset::KeepOriginal => format!("{} · DXVA", ext.to_ascii_uppercase()),
+                }
             },
-            resolution: probe
-                .as_ref()
-                .map(|p| format!("{}x{} · {:.1} MB", p.width, p.height, p.size_mb))
-                .unwrap_or_else(|| "Video".into()),
+            resolution: res_label,
             default_fps: probe
                 .as_ref()
                 .map(|p| p.fps.round().clamp(15.0, 60.0) as u32)
@@ -1185,11 +1308,11 @@ pub fn import_into_managed_library(
             managed: true,
             is_interactive: false,
         };
-        on_progress(0.88, "Creating thumbnail & animated GIF...");
+        on_progress(0.84, "Creating thumbnail & safe preview GIF...");
         generate_package_previews(&pkg_dir, &mut entry);
         save_entry_manifest(&pkg_dir, &entry)?;
         let _ = save_wallpaper_settings_at_dir(&pkg_dir, &WallpaperCustomSettings::default());
-        on_progress(1.0, "Video ready");
+        on_progress(1.0, if should_link { "Video linked cleanly" } else { "Video ready" });
         return Ok(entry);
     }
 
@@ -1299,9 +1422,8 @@ fn maybe_optimize_video(
         || trim_start_s > 0.05
         || trim_end_s > 0.05;
     if !needs_encode {
-        on_progress(0.45, "Copying original video...");
         if src != dst {
-            fs::copy(src, dst).map_err(|e| format!("Copy video failed: {e}"))?;
+            copy_file_with_progress(src, dst, on_progress)?;
         }
         return Ok(dst.to_path_buf());
     }
@@ -1431,14 +1553,32 @@ fn move_dir_contents(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 fn save_entry_manifest(pkg_dir: &Path, entry: &WallpaperEntry) -> Result<(), String> {
+    let src_path = Path::new(&entry.source);
+    let is_external_linked = entry.kind == WallpaperKind::Video
+        && src_path.parent().map(|p| p != pkg_dir).unwrap_or(false);
     let payload_file = if entry.kind == WallpaperKind::WebHelper {
         ".".to_string()
+    } else if is_external_linked {
+        clean_path_str(src_path)
     } else {
-        Path::new(&entry.source)
+        src_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("wallpaper.mp4")
             .to_string()
+    };
+    let normalize_pkg_asset = |val: &Option<String>| -> Option<String> {
+        val.as_deref().map(|s| {
+            let p = Path::new(s);
+            if p.parent() == Some(pkg_dir) {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(s)
+                    .to_string()
+            } else {
+                s.to_string()
+            }
+        })
     };
     let manifest = ManagedWallpaperManifest {
         id: entry.id.clone(),
@@ -1448,8 +1588,8 @@ fn save_entry_manifest(pkg_dir: &Path, entry: &WallpaperEntry) -> Result<(), Str
         codec_label: entry.codec_label.clone(),
         resolution: entry.resolution.clone(),
         entry_file: entry.entry_file.clone(),
-        thumb_file: entry.thumb_file.clone(),
-        preview_file: entry.preview_file.clone(),
+        thumb_file: normalize_pkg_asset(&entry.thumb_file),
+        preview_file: normalize_pkg_asset(&entry.preview_file),
         is_interactive: entry.is_interactive,
     };
     save_wallpaper_manifest(pkg_dir, &manifest).map_err(|e| format!("Save manifest failed: {e}"))
@@ -1551,7 +1691,7 @@ mod tests {
         for src in sources {
             let p = Path::new(src);
             assert!(p.exists(), "Missing sample source: {src}");
-            let entry = import_into_managed_library(p, OptimizePreset::KeepOriginal, 0.0, 0.0, |_, _| {})
+            let entry = import_into_managed_library(p, OptimizePreset::KeepOriginal, 0.0, 0.0, true, |_, _| {})
                 .unwrap_or_else(|e| panic!("Import failed for {src}: {e}"));
             let pkg_dir = studio_core::library_dir().join(&entry.id);
             assert!(pkg_dir.join("thumb.png").is_file(), "Missing thumb.png for {}", entry.id);

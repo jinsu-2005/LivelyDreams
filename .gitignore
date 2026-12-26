@@ -15,8 +15,11 @@
 *.pfx
 *.cer
 
-# Personal local wallpaper library (never commit gigabytes of media)
+# Personal local wallpaper library & raw screen recordings (never commit gigabytes of media)
 Live Wallpaers/
+Screen Recordings/
+media/ms-store/*.mp4
+anlayse and learn form these and fix new users import zip or web packages libraryies/
 
 # OS & editor files
 .DS_Store

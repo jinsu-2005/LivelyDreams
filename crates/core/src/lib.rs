@@ -697,11 +697,17 @@ pub struct LayoutScene {
     pub primary_wallpaper_id: String,
 }
 
+/// Monthly cadence (30 days) for silent background update checks on standalone builds.
+pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 30 * 24 * 3600;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdaterConfig {
     pub github_repo: String,
     pub include_prereleases: bool,
     pub check_on_studio_launch: bool,
+    /// Unix timestamp (seconds) of the last automatic or manual update check.
+    #[serde(default)]
+    pub last_checked_unix: u64,
 }
 
 impl Default for UpdaterConfig {
@@ -710,6 +716,7 @@ impl Default for UpdaterConfig {
             github_repo: DEFAULT_GITHUB_REPO.into(),
             include_prereleases: false,
             check_on_studio_launch: true,
+            last_checked_unix: 0,
         }
     }
 }
@@ -1356,9 +1363,35 @@ impl AppConfig {
         }
     }
 
+    /// Number of wallpapers currently matching the active Auto-Cycling Playlist source.
+    pub fn playlist_candidate_count(&self) -> usize {
+        let src = self.playlist.source;
+        self.wallpapers
+            .iter()
+            .filter(|w| match src {
+                PlaylistSource::Favorites => w.favorite,
+                PlaylistSource::All => true,
+                PlaylistSource::Video => w.kind == WallpaperKind::Video,
+                PlaylistSource::Web => w.kind == WallpaperKind::WebHelper,
+            })
+            .count()
+    }
+
+    /// Human-readable label for the selected Auto-Cycling Playlist source.
+    pub fn playlist_source_label(&self) -> &'static str {
+        match self.playlist.source {
+            PlaylistSource::Favorites => "Favorites",
+            PlaylistSource::All => "All Wallpapers",
+            PlaylistSource::Video => "Videos",
+            PlaylistSource::Web => "Web",
+        }
+    }
+
     /// Persists isolated settings for a single wallpaper into `AppConfig` AND its package `settings.json`.
     pub fn set_settings_for(&mut self, wallpaper_id: &str, settings: WallpaperCustomSettings) {
-        if let Some(wp) = self.wallpapers.iter().find(|w| w.id == wallpaper_id) {
+        if let Some(pkg_dir) = library::find_managed_package_dir_by_id(wallpaper_id) {
+            let _ = library::save_wallpaper_settings_at_dir(&pkg_dir, &settings);
+        } else if let Some(wp) = self.wallpapers.iter().find(|w| w.id == wallpaper_id) {
             if let Some(pkg_dir) = library::package_dir_for_source(&wp.source) {
                 let _ = library::save_wallpaper_settings_at_dir(&pkg_dir, &settings);
             } else {

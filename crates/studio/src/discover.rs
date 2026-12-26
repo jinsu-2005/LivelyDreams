@@ -464,6 +464,7 @@ pub fn download_and_install_wallpaper(
         crate::transcode::OptimizePreset::KeepOriginal,
         0.0,
         0.0,
+        false,
         |p, msg| on_progress(0.82 + p * 0.18, msg),
     );
     let _ = fs::remove_file(&part_path);

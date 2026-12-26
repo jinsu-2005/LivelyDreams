@@ -35,6 +35,7 @@ use studio_core::{
     BatteryAction, FitMode, LivelyPropDef, LivelyPropKind, MonitorTopologyMode, PauseAction,
     PlaylistSource, PropValue, WallpaperCustomSettings, WallpaperEntry, WallpaperKind,
     WebInputMode, APP_USER_MODEL_ID, APP_VERSION, FPS_CAP_NATIVE, STORE_PRODUCT_ID,
+    UPDATE_CHECK_INTERVAL_SECS,
 };
 use studio_ipc::pipe::send_command;
 use studio_ipc::{EngineCommand, EngineResponse};
@@ -43,9 +44,9 @@ use thumbnails::{
     render_wallpaper_thumbnail, rgba_to_image, AnimatedPreview, PreviewGrade, ANIM_H, ANIM_W,
 };
 use transcode::{
-    attach_file_drop_handler, import_any_path_batch, optimize_video_mf, pick_files_dialog,
-    pick_folder_dialog, probe_video_has_audio, probe_video_info, validate_web_wallpaper_folder,
-    OptimizePreset, OptimizeRequest,
+    attach_file_drop_handler, import_any_path_batch, is_large_video_file, optimize_video_mf,
+    pick_files_dialog, pick_folder_dialog, probe_video_has_audio, probe_video_info,
+    validate_web_wallpaper_folder, OptimizePreset, OptimizeRequest,
 };
 use watcher::{open_and_select_in_explorer, LibraryWatcher};
 use windows::core::{w, PCWSTR, PWSTR};
@@ -56,11 +57,7 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
     DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_SET_VALUE,
     REG_SZ,
@@ -1698,7 +1695,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 let _ = c.save();
                 let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
             }
-            rebuild_gallery_model(&ui, &cfg.borrow(), &mut cache.borrow_mut());
+            let c_ref = cfg.borrow();
+            ui.set_playlist_item_count(c_ref.playlist_candidate_count() as i32);
+            ui.set_playlist_source_name(c_ref.playlist_source_label().into());
+            rebuild_gallery_model(&ui, &c_ref, &mut cache.borrow_mut());
         });
     }
 
@@ -2255,6 +2255,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_import_source_name("".into());
                 ui.set_import_source_meta("".into());
                 ui.set_import_is_video(false);
+                ui.set_import_is_large_video(false);
+                ui.set_import_link_large(true);
                 ui.set_import_duration_s(0.0);
                 ui.set_import_trim_start(0.0);
                 ui.set_import_trim_end(0.0);
@@ -2295,11 +2297,26 @@ fn main() -> Result<(), slint::PlatformError> {
                 } else {
                     let first = picked[0].display().to_string();
                     let count = picked.len();
+                    let has_large = picked.iter().any(|p| {
+                        let ext = p
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "mov" | "avi")
+                            && is_large_video_file(p, None)
+                    });
                     *pending.borrow_mut() = picked;
                     ui.set_import_source_path(first.into());
                     ui.set_import_source_name(format!("{count} files selected").into());
-                    ui.set_import_source_meta("Lossless batch import · Managed folders".into());
+                    ui.set_import_source_meta(if has_large {
+                        "Batch import · Large videos linked without cloning".into()
+                    } else {
+                        "Lossless batch import · Managed folders".into()
+                    });
                     ui.set_import_is_video(false);
+                    ui.set_import_is_large_video(has_large);
+                    ui.set_import_link_large(true);
                     ui.set_import_duration_s(0.0);
                     ui.set_import_status("".into());
                     ui.set_import_progress(0.0);
@@ -2370,10 +2387,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_import_status("Please select valid file(s) or a folder.".into());
                 return;
             }
+            let link_large = ui.get_import_link_large();
             pending.borrow_mut().clear();
             ui.set_import_busy(true);
             ui.set_import_progress(0.02);
-            ui.set_import_status("Starting lossless import...".into());
+            ui.set_import_status(if link_large && ui.get_import_is_large_video() {
+                "Linking original video...".into()
+            } else {
+                "Starting lossless import...".into()
+            });
             let prog_ui = ui.as_weak();
             std::thread::spawn(move || {
                 let total = paths.len().max(1) as f32;
@@ -2387,6 +2409,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         OptimizePreset::KeepOriginal,
                         0.0,
                         0.0,
+                        link_large,
                         |p, msg| {
                             let w = prog_ui.clone();
                             let status_s = msg.to_string();
@@ -2529,14 +2552,17 @@ fn main() -> Result<(), slint::PlatformError> {
         let cfg = cfg.clone();
         let ui_weak = ui.as_weak();
         ui.on_toggle_playlist_enabled(move |on| {
-            {
+            let (count, src_name) = {
                 let mut c = cfg.borrow_mut();
                 c.playlist.enabled = on;
                 let _ = c.save();
                 let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-            }
+                (c.playlist_candidate_count() as i32, c.playlist_source_label())
+            };
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_playlist_enabled(on);
+                ui.set_playlist_item_count(count);
+                ui.set_playlist_source_name(src_name.into());
             }
         });
     }
@@ -2557,6 +2583,14 @@ fn main() -> Result<(), slint::PlatformError> {
         let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_next_playlist_wallpaper(move || {
+            let count = cfg.borrow().playlist_candidate_count();
+            if count == 0 {
+                if let Some(ui) = ui_weak.upgrade() {
+                    let label = cfg.borrow().playlist_source_label();
+                    show_toast(&ui, &toast_timer, format!("{label} playlist is empty"), true);
+                }
+                return;
+            }
             let _ = send_command(&EngineCommand::NextPlaylistWallpaper);
             if let Ok(EngineResponse::Config(c)) = send_command(&EngineCommand::GetConfig) {
                 *cfg.borrow_mut() = c;
@@ -2799,55 +2833,6 @@ fn main() -> Result<(), slint::PlatformError> {
         let cfg = cfg.clone();
         let cache = cache.clone();
         let toast_timer = toast_timer.clone();
-        let watcher_holder = watcher_holder.clone();
-        let watcher_notify = watcher_notify.clone();
-        let ui_weak = ui.as_weak();
-        ui.on_add_watched_folder(move || {
-            if let Some(dir) = pick_folder_dialog("Add Wallpaper Watch Folder") {
-                let s = dir.display().to_string();
-                {
-                    let mut c = cfg.borrow_mut();
-                    if !c.wallpaper_folders.iter().any(|f| f.eq_ignore_ascii_case(&s)) {
-                        c.wallpaper_folders.push(s);
-                        let _ = c.rescan_library();
-                        let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-                    }
-                }
-                restart_library_watcher(&watcher_holder, &cfg.borrow(), &watcher_notify);
-                if let Some(ui) = ui_weak.upgrade() {
-                    sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
-                    show_toast(&ui, &toast_timer, "Watched folder linked (auto-sync active)", false);
-                }
-            }
-        });
-    }
-
-    {
-        let cfg = cfg.clone();
-        let cache = cache.clone();
-        let watcher_holder = watcher_holder.clone();
-        let watcher_notify = watcher_notify.clone();
-        let ui_weak = ui.as_weak();
-        ui.on_remove_watched_folder(move |idx| {
-            {
-                let mut c = cfg.borrow_mut();
-                if (idx as usize) < c.wallpaper_folders.len() {
-                    c.wallpaper_folders.remove(idx as usize);
-                    let _ = c.rescan_library();
-                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
-                }
-            }
-            restart_library_watcher(&watcher_holder, &cfg.borrow(), &watcher_notify);
-            if let Some(ui) = ui_weak.upgrade() {
-                sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
-            }
-        });
-    }
-
-    {
-        let cfg = cfg.clone();
-        let cache = cache.clone();
-        let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_clear_preview_cache(move || {
             let _ = std::fs::remove_dir_all(thumb_cache_dir());
@@ -2857,6 +2842,53 @@ fn main() -> Result<(), slint::PlatformError> {
                 show_toast(&ui, &toast_timer, "Preview cache cleared", false);
             }
         });
+    }
+
+    // Quiet monthly (30-day) background update check for standalone builds only;
+    // Microsoft Store (MSIX) builds rely on native Microsoft Store automatic updates.
+    if !is_msix_packaged() && cfg.borrow().updater.check_on_studio_launch {
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let last_checked = cfg.borrow().updater.last_checked_unix;
+        if now_unix.saturating_sub(last_checked) >= UPDATE_CHECK_INTERVAL_SECS {
+            let repo_str = cfg.borrow().updater.github_repo.clone();
+            {
+                let mut c = cfg.borrow_mut();
+                c.updater.last_checked_unix = now_unix;
+                let _ = c.save();
+            }
+            let w = ui.as_weak();
+            std::thread::spawn(move || {
+                if let Ok(info) = updater::check_github_release(&repo_str, false) {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = w.upgrade() else { return };
+                        if info.is_newer {
+                            ui.set_update_available(true);
+                            ui.set_update_url(info.html_url.into());
+                            ui.set_update_status(
+                                format!("Update {} available ({})", info.tag_name, info.published_date)
+                                    .into(),
+                            );
+                            IMPORT_BRIDGE.with(|b| {
+                                if let Some(br) = b.borrow().as_ref() {
+                                    show_toast(
+                                        &ui,
+                                        &br.toast_timer,
+                                        format!("Update {} available — open About to download", info.tag_name),
+                                        false,
+                                    );
+                                }
+                            });
+                        } else {
+                            ui.set_update_available(false);
+                            ui.set_update_status(format!("Up to date (v{APP_VERSION})").into());
+                        }
+                    });
+                }
+            });
+        }
     }
 
     {
@@ -2874,14 +2906,19 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             let repo_str = repo.to_string();
+            let now_unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             {
                 let mut c = cfg.borrow_mut();
                 c.updater.github_repo = repo_str.clone();
+                c.updater.last_checked_unix = now_unix;
                 let _ = c.save();
             }
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_update_checking(true);
-                ui.set_update_status("Checking GitHub releases...".into());
+                ui.set_update_status("Checking for updates...".into());
             }
             let w = ui_weak.clone();
             std::thread::spawn(move || {
@@ -2892,12 +2929,15 @@ fn main() -> Result<(), slint::PlatformError> {
                     match res {
                         Ok(info) => {
                             ui.set_update_available(info.is_newer);
-                            ui.set_update_url(info.html_url.into());
-                            ui.set_update_notes(info.body_summary.into());
+                            ui.set_update_url(if info.is_newer {
+                                info.html_url.into()
+                            } else {
+                                "".into()
+                            });
                             let msg = if info.is_newer {
                                 format!("Update {} available ({})", info.tag_name, info.published_date)
                             } else {
-                                format!("Up to date ({})", info.tag_name)
+                                format!("Up to date (v{APP_VERSION})")
                             };
                             ui.set_update_status(msg.into());
                         }
@@ -2914,35 +2954,6 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_open_url(move |url| {
         open_shell_path(url.as_str());
     });
-
-    {
-        let toast_timer = toast_timer.clone();
-        let ui_weak = ui.as_weak();
-        ui.on_copy_diagnostics(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                let edition = if ui.get_is_store_build() {
-                    "Microsoft Store (MSIX)"
-                } else {
-                    "Standalone Open Source (GPL-3.0)"
-                };
-                let diag = format!(
-                    "LivelyDreams {} ({})\nDesktop: {}\nBackend: {}\nRAM: {} (WS: {})\nCPU: {}\nGPU: {} (Sys: {})\nThreads: {}",
-                    ui.get_app_version(),
-                    edition,
-                    ui.get_desktop_mode_label(),
-                    ui.get_backend_label(),
-                    ui.get_ram_private_label(),
-                    ui.get_ram_ws_label(),
-                    ui.get_cpu_label(),
-                    ui.get_gpu_label(),
-                    ui.get_sys_gpu_label(),
-                    ui.get_threads_label()
-                );
-                copy_to_clipboard(&diag);
-                show_toast(&ui, &toast_timer, "Diagnostics copied to clipboard", false);
-            }
-        });
-    }
 
     // ==================== UNIFIED FLUENT DROPDOWN PICKER HANDLER ====================
     {
@@ -3124,6 +3135,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     };
                     let _ = c.save();
                     let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                    ui.set_playlist_item_count(c.playlist_candidate_count() as i32);
+                    ui.set_playlist_source_name(c.playlist_source_label().into());
                 }
                 "playlist-interval" => {
                     ui.set_playlist_interval_index(idx);
@@ -3448,6 +3461,8 @@ fn sync_ui_from_config(ui: &AppWindow, cfg: &AppConfig, cache: &mut StudioCache)
         PlaylistSource::Web => 3,
         PlaylistSource::Favorites => 0,
     });
+    ui.set_playlist_item_count(cfg.playlist_candidate_count() as i32);
+    ui.set_playlist_source_name(cfg.playlist_source_label().into());
     ui.set_playlist_interval_index(match cfg.playlist.interval_minutes {
         0..=10 => 0,
         11..=20 => 1,
@@ -3532,13 +3547,6 @@ fn sync_ui_from_config(ui: &AppWindow, cfg: &AppConfig, cache: &mut StudioCache)
     });
     ui.set_github_repo(cfg.updater.github_repo.clone().into());
     sync_library_path_ui(ui);
-
-    let folders: Vec<SharedString> = cfg
-        .wallpaper_folders
-        .iter()
-        .map(|s| s.clone().into())
-        .collect();
-    ui.set_watched_folders(ModelRc::new(VecModel::from(folders)));
 
     sync_active_wallpaper_pill(ui, cfg);
     rebuild_gallery_model(ui, cfg, cache);
@@ -3974,6 +3982,8 @@ fn populate_import_modal_from_path(ui: &AppWindow, path: &Path) -> bool {
     ui.set_import_source_path(path.display().to_string().into());
     ui.set_import_source_name(name.into());
     ui.set_import_is_video(is_video);
+    ui.set_import_is_large_video(false);
+    ui.set_import_link_large(true);
     ui.set_import_trim_start(0.0);
     ui.set_import_trim_end(0.0);
     ui.set_import_status("".into());
@@ -3982,17 +3992,46 @@ fn populate_import_modal_from_path(ui: &AppWindow, path: &Path) -> bool {
 
     if is_video {
         if let Some(info) = probe_video_info(path) {
+            let large = is_large_video_file(path, Some(info.duration_s));
+            ui.set_import_is_large_video(large);
+            ui.set_import_link_large(true);
             ui.set_import_duration_s(info.duration_s as f32);
+            let sz_label = if info.size_mb >= 1024.0 {
+                format!("{:.2} GB", info.size_mb / 1024.0)
+            } else {
+                format!("{:.1} MB", info.size_mb)
+            };
+            let dur_label = if info.duration_s >= 3600.0 {
+                let hrs = (info.duration_s / 3600.0).floor() as u32;
+                let mins = ((info.duration_s % 3600.0) / 60.0).floor() as u32;
+                format!("{hrs}h {mins:02}m")
+            } else if info.duration_s >= 60.0 {
+                let mins = (info.duration_s / 60.0).floor() as u32;
+                let secs = (info.duration_s % 60.0).floor() as u32;
+                format!("{mins}m {secs:02}s")
+            } else {
+                format!("{:.1}s", info.duration_s)
+            };
             ui.set_import_source_meta(
                 format!(
-                    "{}x{} · {:.0} FPS · {:.1}s · {:.1} MB · Lossless Copy",
-                    info.width, info.height, info.fps, info.duration_s, info.size_mb
+                    "{}x{} · {:.0} FPS · {dur_label} · {sz_label} · {}",
+                    info.width,
+                    info.height,
+                    info.fps,
+                    if large { "Zero-Clone Link" } else { "Lossless Copy" }
                 )
                 .into(),
             );
         } else {
+            let large = is_large_video_file(path, None);
+            ui.set_import_is_large_video(large);
+            ui.set_import_link_large(true);
             ui.set_import_duration_s(0.0);
-            ui.set_import_source_meta("Video file · Lossless Copy".into());
+            ui.set_import_source_meta(if large {
+                "Large Video · Zero-Clone Link".into()
+            } else {
+                "Video file · Lossless Copy".into()
+            });
         }
         true
     } else if ext == "zip" {
@@ -4054,6 +4093,15 @@ fn apply_wallpaper_by_index(
 ) {
     let visible = filtered_wallpapers(&cfg.borrow(), ui.get_wp_filter(), ui.get_wp_search().as_str());
     let Some(wp) = visible.get(idx as usize).cloned() else { return };
+    if wp.kind == WallpaperKind::Video && !Path::new(&wp.source).is_file() {
+        show_toast(
+            ui,
+            toast_timer,
+            format!("Source video not found: {}", wp.name),
+            true,
+        );
+        return;
+    }
     {
         let mut c = cfg.borrow_mut();
         c.engine_paused = false;
@@ -4536,24 +4584,5 @@ fn set_windows_autostart(enable: bool) -> Result<(), String> {
         }
         let _ = RegCloseKey(hkey);
         Ok(())
-    }
-}
-
-fn copy_to_clipboard(text: &str) {
-    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let bytes_len = wide.len() * 2;
-    unsafe {
-        if OpenClipboard(HWND::default()).is_ok() {
-            let _ = EmptyClipboard();
-            if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes_len) {
-                let ptr = GlobalLock(hmem) as *mut u16;
-                if !ptr.is_null() {
-                    std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
-                    let _ = GlobalUnlock(hmem);
-                    let _ = SetClipboardData(13, windows::Win32::Foundation::HANDLE(hmem.0));
-                }
-            }
-            let _ = CloseClipboard();
-        }
     }
 }
