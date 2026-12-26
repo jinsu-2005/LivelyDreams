@@ -10,18 +10,24 @@ use std::sync::{mpsc, Arc, Mutex};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2Environment, ICoreWebView2EnvironmentOptions, ICoreWebView2_3, ICoreWebView2_8,
-    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
 };
 use webview2_com::{
-    CreateCoreWebView2ControllerCompletedHandler,
+    CapturePreviewCompletedHandler, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
     NewWindowRequestedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{w, Interface, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    BOOL, COLORREF, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{MapWindowPoints, ScreenToClient};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream};
+use windows::Win32::System::Com::{
+    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, STATFLAG_NONAME, STATSTG,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -38,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
     WINDOW_EX_STYLE, WM_APP, WM_ERASEBKGND, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
 };
 
 const WM_CTRL_CMD: u32 = WM_APP + 7;
@@ -46,6 +52,9 @@ const WM_AUDIO_FRAME: u32 = WM_APP + 8;
 const TIMER_ZORDER: usize = 9;
 const TIMER_MOUSE: usize = 10;
 const TIMER_SUSPEND_DEFER: usize = 11;
+const TIMER_CAPTURE_WARMUP: usize = 12;
+const TIMER_CAPTURE_TICK: usize = 13;
+const TIMER_CAPTURE_TIMEOUT: usize = 14;
 
 const LEAN_BROWSER_ARGS: &str = concat!(
     "--disable-extensions ",
@@ -88,6 +97,9 @@ struct LaunchArgs {
     disk_cache: bool,
     css_filter: String,
     props_json: String,
+    capture_preview_dir: Option<PathBuf>,
+    capture_frames: usize,
+    capture_interval_ms: u32,
 }
 
 #[derive(Debug)]
@@ -142,6 +154,12 @@ struct HelperState {
     css_filter: String,
     props_json: String,
     suspended: bool,
+    capture_dir: Option<PathBuf>,
+    capture_target: usize,
+    capture_count: usize,
+    capture_interval_ms: u32,
+    capture_in_flight: bool,
+    capture_started: bool,
 }
 
 thread_local! {
@@ -168,6 +186,9 @@ fn parse_args() -> Result<LaunchArgs, String> {
     let mut disk_cache = false;
     let mut css_filter = "none".to_string();
     let mut props_json = "{}".to_string();
+    let mut capture_preview_dir: Option<PathBuf> = None;
+    let mut capture_frames = 10usize;
+    let mut capture_interval_ms = 180u32;
 
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -267,6 +288,21 @@ fn parse_args() -> Result<LaunchArgs, String> {
                     }
                 }
             }
+            "--capture-preview" => {
+                if let Some(v) = it.next() {
+                    capture_preview_dir = Some(PathBuf::from(v));
+                }
+            }
+            "--frames" => {
+                if let Some(v) = it.next() {
+                    capture_frames = v.parse::<usize>().unwrap_or(10).clamp(1, 20);
+                }
+            }
+            "--interval-ms" => {
+                if let Some(v) = it.next() {
+                    capture_interval_ms = v.parse::<u32>().unwrap_or(180).clamp(80, 500);
+                }
+            }
             _ => {}
         }
     }
@@ -282,8 +318,13 @@ fn parse_args() -> Result<LaunchArgs, String> {
             .unwrap_or_else(|| PathBuf::from("Cache").join("WebView2Data"))
     });
 
+    let is_capture = capture_preview_dir.is_some();
     Ok(LaunchArgs {
-        attach_desktop: attach_desktop || parent_hwnd == 0,
+        attach_desktop: if is_capture {
+            false
+        } else {
+            attach_desktop || parent_hwnd == 0
+        },
         parent_hwnd,
         dir,
         entry,
@@ -294,13 +335,20 @@ fn parse_args() -> Result<LaunchArgs, String> {
         height,
         fps,
         speed,
-        audio_reactive,
+        audio_reactive: if is_capture { false } else { audio_reactive },
         dim,
-        volume: volume_explicit.unwrap_or(if mute { 0 } else { 100 }),
-        mouse_input,
+        volume: if is_capture {
+            0
+        } else {
+            volume_explicit.unwrap_or(if mute { 0 } else { 100 })
+        },
+        mouse_input: if is_capture { false } else { mouse_input },
         disk_cache,
         css_filter,
         props_json,
+        capture_preview_dir,
+        capture_frames,
+        capture_interval_ms,
     })
 }
 
@@ -308,6 +356,10 @@ fn main() {
     let Ok(args) = parse_args() else {
         return;
     };
+    let is_capture = args.capture_preview_dir.is_some();
+    if let Some(ref cap_dir) = args.capture_preview_dir {
+        let _ = std::fs::create_dir_all(cap_dir);
+    }
 
     unsafe {
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("LivelyDreams.App"));
@@ -320,51 +372,58 @@ fn main() {
         if !args.disk_cache {
             browser_args.push_str(" --disk-cache-size=1 --media-cache-size=1");
         }
+        if is_capture {
+            browser_args.push_str(
+                " --disable-backgrounding-occluded-windows --disable-renderer-backgrounding",
+            );
+        }
         std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", browser_args);
     }
 
     let (host_hwnd, desktop) = create_and_attach_host_window(&args);
     let (tx, rx) = mpsc::channel::<ControlCmd>();
 
-    // Stdin control thread: EOF means parent engine exited -> self-terminate immediately.
-    let host_raw = host_hwnd.0 as usize;
-    let _ = std::thread::Builder::new()
-        .name("web-ctrl".into())
-        .stack_size(128 * 1024)
-        .spawn(move || {
-            let stdin = std::io::stdin();
-            for line in BufReader::new(stdin.lock()).lines() {
-                let Ok(line) = line else {
-                    break;
-                };
-                if let Some(c) = parse_control_line(line.trim()) {
-                    let is_quit = matches!(c, ControlCmd::Quit);
-                    if tx.send(c).is_err() {
+    if !is_capture {
+        // Stdin control thread: EOF means parent engine exited -> self-terminate immediately.
+        let host_raw = host_hwnd.0 as usize;
+        let _ = std::thread::Builder::new()
+            .name("web-ctrl".into())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let stdin = std::io::stdin();
+                for line in BufReader::new(stdin.lock()).lines() {
+                    let Ok(line) = line else {
                         break;
-                    }
-                    unsafe {
-                        let _ = PostMessageW(
-                            HWND(host_raw as *mut _),
-                            WM_CTRL_CMD,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
-                    if is_quit {
-                        return;
+                    };
+                    if let Some(c) = parse_control_line(line.trim()) {
+                        let is_quit = matches!(c, ControlCmd::Quit);
+                        if tx.send(c).is_err() {
+                            break;
+                        }
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(host_raw as *mut _),
+                                WM_CTRL_CMD,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                        if is_quit {
+                            return;
+                        }
                     }
                 }
-            }
-            let _ = tx.send(ControlCmd::Quit);
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(host_raw as *mut _),
-                    WM_CTRL_CMD,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
-        });
+                let _ = tx.send(ControlCmd::Quit);
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(host_raw as *mut _),
+                        WM_CTRL_CMD,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            });
+    }
 
     STATE.with(|s| {
         *s.borrow_mut() = Some(HelperState {
@@ -392,6 +451,12 @@ fn main() {
             css_filter: args.css_filter.clone(),
             props_json: args.props_json.clone(),
             suspended: false,
+            capture_dir: args.capture_preview_dir.clone(),
+            capture_target: args.capture_frames,
+            capture_count: 0,
+            capture_interval_ms: args.capture_interval_ms,
+            capture_in_flight: false,
+            capture_started: false,
         });
     });
 
@@ -401,6 +466,11 @@ fn main() {
             if args.mouse_input {
                 let _ = SetTimer(host_hwnd, TIMER_MOUSE, 50, None);
             }
+        }
+    }
+    if is_capture {
+        unsafe {
+            let _ = SetTimer(host_hwnd, TIMER_CAPTURE_TIMEOUT, 14_000, None);
         }
     }
 
@@ -436,6 +506,9 @@ fn main() {
                 let _ = KillTimer(st.host_hwnd, TIMER_ZORDER);
                 let _ = KillTimer(st.host_hwnd, TIMER_MOUSE);
                 let _ = KillTimer(st.host_hwnd, TIMER_SUSPEND_DEFER);
+                let _ = KillTimer(st.host_hwnd, TIMER_CAPTURE_WARMUP);
+                let _ = KillTimer(st.host_hwnd, TIMER_CAPTURE_TICK);
+                let _ = KillTimer(st.host_hwnd, TIMER_CAPTURE_TIMEOUT);
                 let _ = DestroyWindow(st.host_hwnd);
             }
         }
@@ -731,8 +804,16 @@ fn create_and_attach_host_window(args: &LaunchArgs) -> (HWND, DesktopLayer) {
         };
         let _ = RegisterClassW(&cls);
 
+        let is_capture = args.capture_preview_dir.is_some();
+        let ex_style = if is_capture {
+            WINDOW_EX_STYLE(
+                WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0,
+            )
+        } else {
+            WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)
+        };
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0),
+            ex_style,
             cls_name,
             PCWSTR::null(),
             WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
@@ -747,7 +828,11 @@ fn create_and_attach_host_window(args: &LaunchArgs) -> (HWND, DesktopLayer) {
         )
         .expect("create web helper window");
 
-        if args.attach_desktop {
+        if is_capture {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            (hwnd, DesktopLayer::default())
+        } else if args.attach_desktop {
             let layer = attach_host_to_desktop(hwnd, args.x, args.y, args.width, args.height);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             (hwnd, layer)
@@ -782,7 +867,7 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
     let speed = args.speed;
     let dim = args.dim;
     let volume = args.volume;
-    let attach_desktop = args.attach_desktop;
+    let desktop_mode = args.attach_desktop || args.capture_preview_dir.is_some();
     let css_filter = args.css_filter.clone();
     let props_json = args.props_json.clone();
 
@@ -849,7 +934,7 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
                                     |wv_opt, _| {
                                         if let Some(wv) = wv_opt {
                                             STATE.with(|s| {
-                                                if let Some(st) = s.borrow().as_ref() {
+                                                if let Some(st) = s.borrow_mut().as_mut() {
                                                     let js = build_push_state_js(
                                                         st.dim,
                                                         st.volume,
@@ -862,6 +947,17 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
                                                         &HSTRING::from(js),
                                                         None,
                                                     );
+                                                    if st.capture_dir.is_some()
+                                                        && !st.capture_started
+                                                    {
+                                                        st.capture_started = true;
+                                                        let _ = SetTimer(
+                                                            st.host_hwnd,
+                                                            TIMER_CAPTURE_WARMUP,
+                                                            1600,
+                                                            None,
+                                                        );
+                                                    }
                                                 }
                                             });
                                         }
@@ -911,7 +1007,7 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
                                 volume,
                                 fps,
                                 speed,
-                                attach_desktop,
+                                desktop_mode,
                                 &css_filter,
                                 &props_json,
                             );
@@ -1264,7 +1360,7 @@ fn overlay_and_lively_bridge_js(
     if(!desktopMode || document.getElementById('__ld_desktop_css')) return;
     var st = document.createElement('style');
     st.id = '__ld_desktop_css';
-    st.textContent = '#gear,#hint,.yf-fab,.yf-gear,.yf-panel,.bk-gear,.bk-panel,.bk-hint,.dg,.dg.ac,#info.info-modal,#cover-info,#container-controls,#container-stats,.mobile,.instruction,.footer,#panel:not(.open),#settings-btn,#settings-toggle,.settings-btn,.settings-toggle,.settings-fab,[id*="settings-fab"],[class*="settings-fab"],[data-ld-hide-desktop]{{display:none!important;visibility:hidden!important;pointer-events:none!important;opacity:0!important;}} *::-webkit-scrollbar{{display:none!important;width:0!important;height:0!important;}} html,body{{overflow:hidden!important;margin:0!important;}} html.__ld_paused *,html.__ld_paused *::before,html.__ld_paused *::after{{animation-play-state:paused!important;transition:none!important;}}';
+    st.textContent = '#gear,#hint,#cp-gear,#cp-panel,.wp-settings,.yf-fab,.yf-gear,.yf-panel,.bk-gear,.bk-panel,.bk-hint,.dg,.dg.ac,#info.info-modal,#cover-info,#container-controls,#container-stats,.mobile,.instruction,.footer,#panel:not(.open),#settings-btn,#settings-toggle,.settings-btn,.settings-toggle,.settings-fab,[id*="settings-fab"],[class*="settings-fab"],[data-ld-hide-desktop]{{display:none!important;visibility:hidden!important;pointer-events:none!important;opacity:0!important;}} *::-webkit-scrollbar{{display:none!important;width:0!important;height:0!important;}} html,body{{overflow:hidden!important;margin:0!important;}} html.__ld_paused *,html.__ld_paused *::before,html.__ld_paused *::after{{animation-play-state:paused!important;transition:none!important;}}';
     (document.head || document.documentElement).appendChild(st);
   }}
   // 4. Real 64-band stereo WASAPI Loopback audio listener bridge (zero-cost unless registered!)
@@ -1289,6 +1385,10 @@ fn overlay_and_lively_bridge_js(
       window.__ldAudioCbs.push(cb);
       notifyAudioNeeded();
     }}
+  }};
+  window.dh = window.dh || {{}};
+  window.dh.onAudio = function(cb){{
+    window.wallpaperRegisterAudioListener(cb);
   }};
   window.__ldDispatchAudio = function(arr){{
     if(isPaused || !arr) return;
@@ -1331,8 +1431,7 @@ fn overlay_and_lively_bridge_js(
       for(var i = 0; i < keys.length; i++){{
         try{{ window.livelyPropertyListener(keys[i], pendingProps[keys[i]]); }}catch(_e){{}}
       }}
-    }}
-    if(window.wallpaperPropertyListener && typeof window.wallpaperPropertyListener.applyUserProperties === 'function'){{
+    }} else if(window.wallpaperPropertyListener && typeof window.wallpaperPropertyListener.applyUserProperties === 'function'){{
       var weObj = {{}};
       for(var j = 0; j < keys.length; j++){{
         var k = keys[j];
@@ -1340,8 +1439,13 @@ fn overlay_and_lively_bridge_js(
         if(typeof v === 'number' && Number.isInteger(v)){{
           try{{
             var btns = document.querySelectorAll('button[data-k="' + k + '"][data-v]');
-            if(btns && btns[v]){{ v = btns[v].getAttribute('data-v'); }}
+            if(btns && btns[v]){{
+              var rawAttr = btns[v].getAttribute('data-v');
+              v = (/^-?\d+(\.\d+)?$/.test(rawAttr)) ? Number(rawAttr) : rawAttr;
+            }}
           }}catch(_e){{}}
+        }} else if(typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) && k === 'fps'){{
+          v = Number(v);
         }}
         weObj[k] = {{ value: hexToWeRgb(v) }};
       }}
@@ -1765,6 +1869,83 @@ fn handle_control_queue() {
     }
 }
 
+fn capture_preview_frame() {
+    let (wv, out_dir, idx, target) = STATE.with(|s| {
+        let mut b = s.borrow_mut();
+        let Some(st) = b.as_mut() else {
+            return (None, None, 0, 0);
+        };
+        if st.capture_in_flight || st.capture_count >= st.capture_target {
+            return (None, None, st.capture_count, st.capture_target);
+        }
+        let Some(dir) = st.capture_dir.clone() else {
+            return (None, None, 0, 0);
+        };
+        let Some(wv) = st.webview.clone() else {
+            return (None, None, 0, 0);
+        };
+        st.capture_in_flight = true;
+        (Some(wv), Some(dir), st.capture_count, st.capture_target)
+    });
+    let (Some(wv), Some(out_dir)) = (wv, out_dir) else {
+        return;
+    };
+    unsafe {
+        let Ok(stream) = CreateStreamOnHGlobal(HGLOBAL::default(), true) else {
+            STATE.with(|s| {
+                if let Some(st) = s.borrow_mut().as_mut() {
+                    st.capture_in_flight = false;
+                }
+            });
+            return;
+        };
+        let stream_for_cb = stream.clone();
+        let out_file = out_dir.join(format!("frame_{idx:02}.png"));
+        let handler = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+            let mut wrote = false;
+            if hr.is_ok() {
+                let mut stat = STATSTG::default();
+                if stream_for_cb.Stat(&mut stat, STATFLAG_NONAME).is_ok() && stat.cbSize > 0 {
+                    if let Ok(hglobal) = GetHGlobalFromStream(&stream_for_cb) {
+                        let ptr = GlobalLock(hglobal) as *const u8;
+                        if !ptr.is_null() {
+                            let len = stat.cbSize as usize;
+                            let bytes = std::slice::from_raw_parts(ptr, len);
+                            if std::fs::write(&out_file, bytes).is_ok() {
+                                wrote = true;
+                            }
+                            let _ = GlobalUnlock(hglobal);
+                        }
+                    }
+                }
+            }
+            let done = STATE.with(|s| {
+                let mut b = s.borrow_mut();
+                let Some(st) = b.as_mut() else { return true };
+                st.capture_in_flight = false;
+                if wrote {
+                    st.capture_count += 1;
+                }
+                st.capture_count >= target
+            });
+            if done {
+                PostQuitMessage(0);
+            }
+            Ok(())
+        }));
+        if wv
+            .CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &handler)
+            .is_err()
+        {
+            STATE.with(|s| {
+                if let Some(st) = s.borrow_mut().as_mut() {
+                    st.capture_in_flight = false;
+                }
+            });
+        }
+    }
+}
+
 unsafe extern "system" fn host_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1779,6 +1960,29 @@ unsafe extern "system" fn host_wnd_proc(
         }
         WM_AUDIO_FRAME => {
             dispatch_audio_frame();
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_CAPTURE_WARMUP => {
+            let _ = KillTimer(hwnd, TIMER_CAPTURE_WARMUP);
+            let interval = STATE.with(|s| {
+                s.borrow()
+                    .as_ref()
+                    .map(|st| st.capture_interval_ms)
+                    .unwrap_or(180)
+            });
+            capture_preview_frame();
+            let _ = SetTimer(hwnd, TIMER_CAPTURE_TICK, interval, None);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_CAPTURE_TICK => {
+            capture_preview_frame();
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_CAPTURE_TIMEOUT => {
+            let _ = KillTimer(hwnd, TIMER_CAPTURE_TIMEOUT);
+            let _ = KillTimer(hwnd, TIMER_CAPTURE_WARMUP);
+            let _ = KillTimer(hwnd, TIMER_CAPTURE_TICK);
+            PostQuitMessage(0);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_MOUSE => {

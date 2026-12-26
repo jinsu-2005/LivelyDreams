@@ -8,8 +8,9 @@ mod updater;
 mod watcher;
 
 use discover::{
-    cached_thumb_path, download_and_install_wallpaper, fetch_catalog, fetch_thumb_cached,
-    install_discover_theme, starter_catalog, DiscoverCatalog,
+    cached_preview_gif_path, cached_thumb_path, download_and_install_wallpaper, fetch_catalog,
+    fetch_preview_gif_cached, fetch_thumb_cached, install_discover_theme, starter_catalog,
+    DiscoverCatalog,
 };
 use slint::{
     Color, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
@@ -38,12 +39,13 @@ use studio_core::{
 use studio_ipc::pipe::send_command;
 use studio_ipc::{EngineCommand, EngineResponse};
 use thumbnails::{
-    decode_wic_file_cover, extract_animated_preview, render_wallpaper_thumbnail, rgba_to_image,
-    AnimatedPreview, PreviewGrade, ANIM_H, ANIM_W,
+    decode_wic_file_cover, decode_wic_gif_file_frames, extract_animated_preview,
+    render_wallpaper_thumbnail, rgba_to_image, AnimatedPreview, PreviewGrade, ANIM_H, ANIM_W,
 };
 use transcode::{
-    attach_file_drop_handler, import_any_path_batch, pick_files_dialog, pick_folder_dialog,
-    probe_video_has_audio, probe_video_info, validate_web_wallpaper_folder, OptimizePreset,
+    attach_file_drop_handler, import_any_path_batch, optimize_video_mf, pick_files_dialog,
+    pick_folder_dialog, probe_video_has_audio, probe_video_info, validate_web_wallpaper_folder,
+    OptimizePreset, OptimizeRequest,
 };
 use watcher::{open_and_select_in_explorer, LibraryWatcher};
 use windows::core::{w, PCWSTR};
@@ -191,6 +193,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let discover_catalog = Rc::new(RefCell::new(starter_catalog()));
     let discover_downloads: Rc<RefCell<HashMap<String, f32>>> = Rc::new(RefCell::new(HashMap::new()));
     let discover_thumbs: Rc<RefCell<HashMap<String, Image>>> = Rc::new(RefCell::new(HashMap::new()));
+    let discover_hover_debounce = Rc::new(Timer::default());
+    let discover_hover_anim = Rc::new(Timer::default());
+    let discover_hover_gen = Arc::new(AtomicU64::new(0));
+    let discover_hovered_id: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let discover_anim_frames: Rc<RefCell<Option<(String, Vec<Image>, u32)>>> =
+        Rc::new(RefCell::new(None));
+    let discover_hover_tick = Rc::new(RefCell::new(0usize));
     let toast_timer = Rc::new(Timer::default());
     let watcher_holder: Rc<RefCell<Option<LibraryWatcher>>> = Rc::new(RefCell::new(None));
 
@@ -641,6 +650,11 @@ fn main() -> Result<(), slint::PlatformError> {
         downloads: Rc<RefCell<HashMap<String, f32>>>,
         thumbs: Rc<RefCell<HashMap<String, Image>>>,
         toast_timer: Rc<Timer>,
+        hover_gen: Arc<AtomicU64>,
+        hovered_id: Rc<RefCell<String>>,
+        hover_anim: Rc<Timer>,
+        hover_tick: Rc<RefCell<usize>>,
+        anim_frames: Rc<RefCell<Option<(String, Vec<Image>, u32)>>>,
     }
     thread_local! {
         static DISCOVER_BRIDGE: RefCell<Option<DiscoverBridge>> = const { RefCell::new(None) };
@@ -654,6 +668,11 @@ fn main() -> Result<(), slint::PlatformError> {
             downloads: discover_downloads.clone(),
             thumbs: discover_thumbs.clone(),
             toast_timer: toast_timer.clone(),
+            hover_gen: discover_hover_gen.clone(),
+            hovered_id: discover_hovered_id.clone(),
+            hover_anim: discover_hover_anim.clone(),
+            hover_tick: discover_hover_tick.clone(),
+            anim_frames: discover_anim_frames.clone(),
         });
     });
 
@@ -882,8 +901,18 @@ fn main() -> Result<(), slint::PlatformError> {
         let catalog = discover_catalog.clone();
         let downloads = discover_downloads.clone();
         let thumbs = discover_thumbs.clone();
+        let d_debounce = discover_hover_debounce.clone();
+        let d_anim = discover_hover_anim.clone();
+        let d_gen = discover_hover_gen.clone();
+        let d_hovered = discover_hovered_id.clone();
+        let d_frames = discover_anim_frames.clone();
         let ui_weak = ui.as_weak();
         ui.on_set_discover_tab(move |tab| {
+            d_gen.fetch_add(1, Ordering::Relaxed);
+            d_debounce.stop();
+            d_anim.stop();
+            d_hovered.borrow_mut().clear();
+            *d_frames.borrow_mut() = None;
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_discover_tab(tab);
                 rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
@@ -897,8 +926,18 @@ fn main() -> Result<(), slint::PlatformError> {
         let catalog = discover_catalog.clone();
         let downloads = discover_downloads.clone();
         let thumbs = discover_thumbs.clone();
+        let d_debounce = discover_hover_debounce.clone();
+        let d_anim = discover_hover_anim.clone();
+        let d_gen = discover_hover_gen.clone();
+        let d_hovered = discover_hovered_id.clone();
+        let d_frames = discover_anim_frames.clone();
         let ui_weak = ui.as_weak();
         ui.on_set_discover_filter(move |f| {
+            d_gen.fetch_add(1, Ordering::Relaxed);
+            d_debounce.stop();
+            d_anim.stop();
+            d_hovered.borrow_mut().clear();
+            *d_frames.borrow_mut() = None;
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_discover_filter(f);
                 rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
@@ -912,12 +951,195 @@ fn main() -> Result<(), slint::PlatformError> {
         let catalog = discover_catalog.clone();
         let downloads = discover_downloads.clone();
         let thumbs = discover_thumbs.clone();
+        let d_debounce = discover_hover_debounce.clone();
+        let d_anim = discover_hover_anim.clone();
+        let d_gen = discover_hover_gen.clone();
+        let d_hovered = discover_hovered_id.clone();
+        let d_frames = discover_anim_frames.clone();
         let ui_weak = ui.as_weak();
         ui.on_search_discover(move |q| {
+            d_gen.fetch_add(1, Ordering::Relaxed);
+            d_debounce.stop();
+            d_anim.stop();
+            d_hovered.borrow_mut().clear();
+            *d_frames.borrow_mut() = None;
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_discover_search(q);
                 rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
             }
+        });
+    }
+
+    // Lazy animated hover preview playback for Discover feed cards
+    {
+        let cfg = cfg.clone();
+        let catalog = discover_catalog.clone();
+        let thumbs = discover_thumbs.clone();
+        let d_debounce = discover_hover_debounce.clone();
+        let d_anim = discover_hover_anim.clone();
+        let d_gen = discover_hover_gen.clone();
+        let d_hovered = discover_hovered_id.clone();
+        let d_frames = discover_anim_frames.clone();
+        let d_tick = discover_hover_tick.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_hover_discover_wallpaper(move |id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let next_id = id.to_string();
+            let prev_id = d_hovered.borrow().clone();
+            if !prev_id.is_empty() && prev_id != next_id {
+                if let Some(static_img) = thumbs.borrow().get(&prev_id).cloned() {
+                    update_discover_card_frame(&ui, &prev_id, static_img, false);
+                } else {
+                    clear_discover_card_preview_flag(&ui, &prev_id);
+                }
+            }
+            let my_gen = d_gen.fetch_add(1, Ordering::Relaxed) + 1;
+            d_debounce.stop();
+            d_anim.stop();
+            *d_hovered.borrow_mut() = next_id.clone();
+
+            if next_id.is_empty() || ui.get_active_nav() != 1 || ui.get_discover_tab() != 0 {
+                *d_frames.borrow_mut() = None;
+                return;
+            }
+
+            let ui_w = ui.as_weak();
+            let c_cfg = cfg.clone();
+            let c_cat = catalog.clone();
+            let c_gen = d_gen.clone();
+            let c_hovered = d_hovered.clone();
+            let c_anim = d_anim.clone();
+            let c_frames = d_frames.clone();
+            let c_tick = d_tick.clone();
+            d_debounce.start(TimerMode::SingleShot, Duration::from_millis(180), move || {
+                if c_gen.load(Ordering::Relaxed) != my_gen {
+                    return;
+                }
+                let Some(ui) = ui_w.upgrade() else { return };
+                if ui.get_active_nav() != 1 || ui.get_discover_tab() != 0 {
+                    return;
+                }
+                if c_hovered.borrow().as_str() != next_id.as_str() {
+                    return;
+                }
+                let item_opt = c_cat
+                    .borrow()
+                    .wallpapers
+                    .iter()
+                    .find(|w| w.id == next_id)
+                    .cloned();
+                let Some(item) = item_opt else { return };
+
+                // Check local matching wallpaper's `preview.gif` first, else cached GIF, else remote `preview_url`.
+                let local_gif = {
+                    let hint = item.bundled_source_hint.as_deref().unwrap_or(&item.title);
+                    c_cfg
+                        .borrow()
+                        .wallpapers
+                        .iter()
+                        .find(|local| {
+                            local.id.eq_ignore_ascii_case(&item.id)
+                                || local.name.eq_ignore_ascii_case(hint)
+                        })
+                        .and_then(|local| {
+                            let base = Path::new(&local.source);
+                            let dir = if base.is_dir() {
+                                base.to_path_buf()
+                            } else {
+                                base.parent()?.to_path_buf()
+                            };
+                            local
+                                .preview_file
+                                .as_deref()
+                                .map(|f| dir.join(f))
+                                .filter(|p| p.is_file())
+                                .or_else(|| {
+                                    let p = dir.join("preview.gif");
+                                    if p.is_file() { Some(p) } else { None }
+                                })
+                        })
+                };
+                let cached_gif = local_gif.or_else(|| cached_preview_gif_path(&item.id));
+                let preview_url = item.preview_url.clone();
+                if cached_gif.is_none() && preview_url.trim().is_empty() {
+                    return;
+                }
+
+                // Already decoded?
+                let already = c_frames
+                    .borrow()
+                    .as_ref()
+                    .map(|(k, v, _)| k == &next_id && v.len() >= 2)
+                    .unwrap_or(false);
+                if already {
+                    start_discover_anim_timer(&ui, &c_anim, &c_frames, &c_tick, &c_hovered, &next_id);
+                    return;
+                }
+
+                let target_id = next_id.clone();
+                let gen_bg = c_gen.clone();
+                let _ = std::thread::Builder::new()
+                    .name("discover-prev".into())
+                    .spawn(move || {
+                        let path = match cached_gif {
+                            Some(p) => p,
+                            None => {
+                                let Some(p) = fetch_preview_gif_cached(&target_id, &preview_url) else {
+                                    return;
+                                };
+                                p
+                            }
+                        };
+                        if gen_bg.load(Ordering::Relaxed) != my_gen {
+                            return;
+                        }
+                        let is_cancelled = || gen_bg.load(Ordering::Relaxed) != my_gen;
+                        let Some(decoded) = decode_wic_gif_file_frames(
+                            &path.display().to_string(),
+                            384,
+                            216,
+                            18,
+                            &is_cancelled,
+                        ) else {
+                            return;
+                        };
+                        if decoded.frames.len() < 2 || gen_bg.load(Ordering::Relaxed) != my_gen {
+                            return;
+                        }
+                        let frame_ms = decoded.frame_ms.clamp(65, 180);
+                        let raw_frames = decoded.frames;
+                        let _ = slint::invoke_from_event_loop(move || {
+                            DISCOVER_BRIDGE.with(|b| {
+                                let borrow = b.borrow();
+                                let Some(br) = borrow.as_ref() else { return };
+                                if br.hover_gen.load(Ordering::Relaxed) != my_gen {
+                                    return;
+                                }
+                                let Some(ui) = br.ui.upgrade() else { return };
+                                if ui.get_active_nav() != 1
+                                    || ui.get_discover_tab() != 0
+                                    || br.hovered_id.borrow().as_str() != target_id.as_str()
+                                {
+                                    return;
+                                }
+                                let imgs: Vec<Image> = raw_frames
+                                    .iter()
+                                    .map(|f| rgba_to_image(f, 384, 216))
+                                    .collect();
+                                *br.anim_frames.borrow_mut() =
+                                    Some((target_id.clone(), imgs, frame_ms));
+                                start_discover_anim_timer(
+                                    &ui,
+                                    &br.hover_anim,
+                                    &br.anim_frames,
+                                    &br.hover_tick,
+                                    &br.hovered_id,
+                                    &target_id,
+                                );
+                            });
+                        });
+                    });
+            });
         });
     }
 
@@ -1691,6 +1913,168 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // One-click 4K/1440p -> 1080p 30 FPS H.264 optimization inside Customize modal
+    {
+        let cfg = cfg.clone();
+        let toast_timer = toast_timer.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_optimize_cust_video_1080p(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if ui.get_cust_optimizing_hd() {
+                return;
+            }
+            let wp_id = ui.get_cust_wp_id().to_string();
+            let wp_opt = cfg.borrow().wallpapers.iter().find(|w| w.id == wp_id).cloned();
+            let Some(wp) = wp_opt else { return };
+            if wp.kind != WallpaperKind::Video || !wp.managed {
+                return;
+            }
+            let src = PathBuf::from(&wp.source);
+            let Some(pkg_dir) = src.parent().map(|p| p.to_path_buf()) else { return };
+            let tmp_out = pkg_dir.join("wallpaper_opt_tmp.mp4");
+            let was_active = cfg
+                .borrow()
+                .monitors
+                .first()
+                .map(|m| m.wallpaper_id == wp_id)
+                .unwrap_or(false);
+            ui.set_cust_optimizing_hd(true);
+            show_toast(&ui, &toast_timer, "Optimizing video to 1080p 30 FPS...", false);
+            let _ = std::thread::Builder::new()
+                .name("opt-1080p".into())
+                .spawn(move || {
+                    let req = OptimizeRequest {
+                        source: src.clone(),
+                        output: tmp_out.clone(),
+                        preset: OptimizePreset::Hd1080p30,
+                        trim_start_s: 0.0,
+                        trim_end_s: 0.0,
+                    };
+                    let res = optimize_video_mf(&req, |_| {});
+                    let _ = slint::invoke_from_event_loop(move || {
+                        DISCOVER_BRIDGE.with(|b| {
+                            let borrow = b.borrow();
+                            let Some(br) = borrow.as_ref() else { return };
+                            let Some(ui) = br.ui.upgrade() else { return };
+                            ui.set_cust_optimizing_hd(false);
+                            match res {
+                                Ok(info) => {
+                                    if was_active {
+                                        let _ = send_command(&EngineCommand::SetPaused(true));
+                                        std::thread::sleep(Duration::from_millis(180));
+                                    }
+                                    let _ = std::fs::remove_file(&src);
+                                    if std::fs::rename(&tmp_out, &src).is_ok() {
+                                        let res_lbl = format!("{}×{}", info.width, info.height);
+                                        let codec_lbl = format!("MP4 · DXVA · {:.1} MB", info.size_mb);
+                                        {
+                                            let mut c = br.cfg.borrow_mut();
+                                            if let Some(entry) =
+                                                c.wallpapers.iter_mut().find(|w| w.id == wp_id)
+                                            {
+                                                entry.resolution = res_lbl.clone();
+                                                entry.codec_label = codec_lbl.clone();
+                                                if let Ok(raw) =
+                                                    std::fs::read_to_string(pkg_dir.join("manifest.json"))
+                                                {
+                                                    if let Ok(mut m) = serde_json::from_str::<
+                                                        studio_core::library::ManagedWallpaperManifest,
+                                                    >(&raw)
+                                                    {
+                                                        m.resolution = res_lbl.clone();
+                                                        m.codec_label = codec_lbl.clone();
+                                                        let _ =
+                                                            studio_core::library::save_wallpaper_manifest(
+                                                                &pkg_dir, &m,
+                                                            );
+                                                    }
+                                                }
+                                            }
+                                            let _ = c.save();
+                                            let _ = send_command(&EngineCommand::ApplyFullConfig(
+                                                c.clone(),
+                                            ));
+                                        }
+                                        if was_active {
+                                            let _ = send_command(&EngineCommand::SetPaused(false));
+                                        }
+                                        ui.set_cust_can_optimize_hd(false);
+                                        ui.set_cust_wp_meta(format!("{codec_lbl} · {res_lbl}").into());
+                                        rebuild_gallery_model(
+                                            &ui,
+                                            &br.cfg.borrow(),
+                                            &mut br.cache.borrow_mut(),
+                                        );
+                                        show_toast(
+                                            &ui,
+                                            &br.toast_timer,
+                                            format!("Optimized to {res_lbl} ({:.1} MB)!", info.size_mb),
+                                            false,
+                                        );
+                                    } else {
+                                        let _ = std::fs::remove_file(&tmp_out);
+                                        show_toast(
+                                            &ui,
+                                            &br.toast_timer,
+                                            "Could not replace video (file in use)",
+                                            true,
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = std::fs::remove_file(&tmp_out);
+                                    show_toast(&ui, &br.toast_timer, format!("Optimize failed: {e}"), true);
+                                }
+                            }
+                        });
+                    });
+                });
+        });
+    }
+
+    // Day / Night Schedule Wallpaper Dropdown Picker
+    {
+        let cfg = cfg.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_open_schedule_wp_picker(move |is_day, ax, ay, aw, ah| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let target = if is_day {
+                "schedule-day-wp"
+            } else {
+                "schedule-night-wp"
+            };
+            if ui.get_picker_open() && ui.get_picker_target().as_str() == target {
+                ui.set_picker_open(false);
+                return;
+            }
+            let c = cfg.borrow();
+            let current_id = if is_day {
+                c.schedule.day_wallpaper_id.as_str()
+            } else {
+                c.schedule.night_wallpaper_id.as_str()
+            };
+            let mut opts: Vec<SharedString> = Vec::with_capacity(c.wallpapers.len() + 1);
+            opts.push("Keep Current".into());
+            let mut sel = 0i32;
+            for (i, w) in c.wallpapers.iter().enumerate() {
+                if !current_id.is_empty() && w.id == current_id {
+                    sel = (i + 1) as i32;
+                }
+                opts.push(w.name.clone().into());
+            }
+            ui.set_picker_target(target.into());
+            ui.set_picker_title(if is_day { "Day Wallpaper" } else { "Night Wallpaper" }.into());
+            ui.set_picker_options(ModelRc::new(VecModel::from(opts)));
+            ui.set_picker_selected(sel);
+            ui.set_picker_focused_idx(sel);
+            ui.set_picker_anchor_x(ax);
+            ui.set_picker_anchor_y(ay);
+            ui.set_picker_anchor_w(aw);
+            ui.set_picker_anchor_h(ah);
+            ui.set_picker_open(true);
+        });
+    }
+
     {
         let cust_defs = cust_lively_defs.clone();
         let ui_weak = ui.as_weak();
@@ -1715,10 +2099,24 @@ fn main() -> Result<(), slint::PlatformError> {
                             .position(|o| o.eq_ignore_ascii_case(cur_file))
                             .unwrap_or(0) as i32
                     }
-                    _ => match def.value {
-                        PropValue::Number(n) => n.round() as i32,
-                        _ => 0,
-                    },
+                    _ => {
+                        if !def.option_values.is_empty() {
+                            match &def.value {
+                                PropValue::String(s) => def
+                                    .option_values
+                                    .iter()
+                                    .position(|v| v == s)
+                                    .unwrap_or(0) as i32,
+                                PropValue::Number(n) => n.round().max(0.0) as i32,
+                                _ => 0,
+                            }
+                        } else {
+                            match def.value {
+                                PropValue::Number(n) => n.round() as i32,
+                                _ => 0,
+                            }
+                        }
+                    }
                 };
                 ui.set_picker_target(target.into());
                 ui.set_picker_title(def.label.clone().into());
@@ -2454,6 +2852,13 @@ fn main() -> Result<(), slint::PlatformError> {
                                 format!("{folder}/{file}")
                             };
                             PropValue::String(full)
+                        } else if !def.option_values.is_empty() {
+                            let val_s = def
+                                .option_values
+                                .get(idx.max(0) as usize)
+                                .cloned()
+                                .unwrap_or_default();
+                            PropValue::String(val_s)
                         } else {
                             PropValue::Number(idx as f64)
                         }
@@ -2626,6 +3031,40 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_schedule_night_hour_index(clamped);
                     let mut c = cfg.borrow_mut();
                     c.schedule.night_start_hour = (clamped + 17) as u8;
+                    let _ = c.save();
+                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                }
+                "schedule-day-wp" => {
+                    let mut c = cfg.borrow_mut();
+                    if idx <= 0 {
+                        c.schedule.day_wallpaper_id.clear();
+                        ui.set_schedule_day_wp_label("Keep Current".into());
+                    } else if let Some((wid, wname)) = c
+                        .wallpapers
+                        .get((idx - 1) as usize)
+                        .map(|w| (w.id.clone(), w.name.clone()))
+                    {
+                        c.schedule.day_wallpaper_id = wid;
+                        ui.set_schedule_day_wp_label(wname.into());
+                    }
+                    c.schedule.switch_app_theme = false;
+                    let _ = c.save();
+                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                }
+                "schedule-night-wp" => {
+                    let mut c = cfg.borrow_mut();
+                    if idx <= 0 {
+                        c.schedule.night_wallpaper_id.clear();
+                        ui.set_schedule_night_wp_label("Keep Current".into());
+                    } else if let Some((wid, wname)) = c
+                        .wallpapers
+                        .get((idx - 1) as usize)
+                        .map(|w| (w.id.clone(), w.name.clone()))
+                    {
+                        c.schedule.night_wallpaper_id = wid;
+                        ui.set_schedule_night_wp_label(wname.into());
+                    }
+                    c.schedule.switch_app_theme = false;
                     let _ = c.save();
                     let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
                 }
@@ -2843,6 +3282,8 @@ fn rebuild_discover_models(
                 is_installed,
                 is_bundled: w.download_url.trim().is_empty(),
                 is_downloading: prog.is_some(),
+                is_previewing: false,
+                has_preview: !w.preview_url.trim().is_empty(),
                 progress: prog.unwrap_or(0.0),
                 accent: parse_slint_color(&w.preview_accent),
                 has_thumb,
@@ -2894,7 +3335,23 @@ fn sync_ui_from_config(ui: &AppWindow, cfg: &AppConfig, cache: &mut StudioCache)
     ui.set_schedule_enabled(cfg.schedule.enabled);
     ui.set_schedule_day_hour_index((cfg.schedule.day_start_hour as i32 - 5).clamp(0, 6));
     ui.set_schedule_night_hour_index((cfg.schedule.night_start_hour as i32 - 17).clamp(0, 6));
-    ui.set_schedule_switch_theme(cfg.schedule.switch_app_theme);
+    ui.set_schedule_day_wp_label(
+        cfg.wallpapers
+            .iter()
+            .find(|w| !cfg.schedule.day_wallpaper_id.is_empty() && w.id == cfg.schedule.day_wallpaper_id)
+            .map(|w| w.name.as_str())
+            .unwrap_or("Keep Current")
+            .into(),
+    );
+    ui.set_schedule_night_wp_label(
+        cfg.wallpapers
+            .iter()
+            .find(|w| !cfg.schedule.night_wallpaper_id.is_empty() && w.id == cfg.schedule.night_wallpaper_id)
+            .map(|w| w.name.as_str())
+            .unwrap_or("Keep Current")
+            .into(),
+    );
+    ui.set_schedule_switch_theme(false);
     ui.set_schedule_day_theme_label(match cfg.schedule.day_theme_id.as_str() {
         "true-dark" => "True Dark",
         "midnight-blue" => "Midnight Blue",
@@ -3171,6 +3628,16 @@ fn open_customize_for_wp(
     };
     ui.set_cust_has_audio(has_audio);
     ui.set_cust_mute(s.mute_audio);
+    let res_low = wp.resolution.to_ascii_lowercase();
+    let can_opt = wp.kind == WallpaperKind::Video
+        && wp.managed
+        && (res_low.contains("3840")
+            || res_low.contains("2160")
+            || res_low.contains("4k")
+            || res_low.contains("2560")
+            || res_low.contains("1440"));
+    ui.set_cust_can_optimize_hd(can_opt);
+    ui.set_cust_optimizing_hd(false);
 
     let defs = if wp.kind == WallpaperKind::WebHelper {
         load_lively_properties(&wp.source, &s.lively_overrides)
@@ -3199,9 +3666,21 @@ fn build_ui_lively_prop(d: &LivelyPropDef) -> UiLivelyProp {
             (1, 0.0, b, String::new(), String::new(), Color::from_rgb_u8(56, 189, 248))
         }
         LivelyPropKind::Dropdown => {
-            let idx = match d.value {
-                PropValue::Number(v) => v.round().max(0.0) as usize,
-                _ => 0,
+            let idx = if !d.option_values.is_empty() {
+                match &d.value {
+                    PropValue::String(s) => d
+                        .option_values
+                        .iter()
+                        .position(|v| v == s)
+                        .unwrap_or(0),
+                    PropValue::Number(v) => v.round().max(0.0) as usize,
+                    _ => 0,
+                }
+            } else {
+                match d.value {
+                    PropValue::Number(v) => v.round().max(0.0) as usize,
+                    _ => 0,
+                }
             };
             let lbl = d
                 .options
@@ -3439,6 +3918,108 @@ fn apply_wallpaper_by_index(
     rebuild_gallery_model(ui, &cfg.borrow(), &mut cache.borrow_mut());
     show_toast(ui, toast_timer, format!("Applied: {}", wp.name), false);
     refresh_telemetry(ui, &mut telem_cache.borrow_mut(), true);
+}
+
+fn update_discover_card_frame(ui: &AppWindow, target_id: &str, img: Image, previewing: bool) {
+    let rows = ui.get_discover_wallpaper_rows();
+    for r in 0..rows.row_count() {
+        let Some(mut row) = rows.row_data(r) else {
+            continue;
+        };
+        let mut changed = false;
+        if row.has_0 && row.w_0.id.as_str() == target_id {
+            row.w_0.thumbnail = img.clone();
+            row.w_0.has_thumb = true;
+            row.w_0.is_previewing = previewing;
+            changed = true;
+        }
+        if row.has_1 && row.w_1.id.as_str() == target_id {
+            row.w_1.thumbnail = img.clone();
+            row.w_1.has_thumb = true;
+            row.w_1.is_previewing = previewing;
+            changed = true;
+        }
+        if row.has_2 && row.w_2.id.as_str() == target_id {
+            row.w_2.thumbnail = img.clone();
+            row.w_2.has_thumb = true;
+            row.w_2.is_previewing = previewing;
+            changed = true;
+        }
+        if changed {
+            rows.set_row_data(r, row);
+            return;
+        }
+    }
+}
+
+fn clear_discover_card_preview_flag(ui: &AppWindow, target_id: &str) {
+    let rows = ui.get_discover_wallpaper_rows();
+    for r in 0..rows.row_count() {
+        let Some(mut row) = rows.row_data(r) else {
+            continue;
+        };
+        let mut changed = false;
+        if row.has_0 && row.w_0.id.as_str() == target_id && row.w_0.is_previewing {
+            row.w_0.is_previewing = false;
+            changed = true;
+        }
+        if row.has_1 && row.w_1.id.as_str() == target_id && row.w_1.is_previewing {
+            row.w_1.is_previewing = false;
+            changed = true;
+        }
+        if row.has_2 && row.w_2.id.as_str() == target_id && row.w_2.is_previewing {
+            row.w_2.is_previewing = false;
+            changed = true;
+        }
+        if changed {
+            rows.set_row_data(r, row);
+            return;
+        }
+    }
+}
+
+fn start_discover_anim_timer(
+    ui: &AppWindow,
+    anim_timer: &Rc<Timer>,
+    anim_frames: &Rc<RefCell<Option<(String, Vec<Image>, u32)>>>,
+    tick: &Rc<RefCell<usize>>,
+    hovered_id: &Rc<RefCell<String>>,
+    target_id: &str,
+) {
+    let frame_ms = {
+        let b = anim_frames.borrow();
+        let Some((id, imgs, ms)) = b.as_ref() else { return };
+        if id != target_id || imgs.is_empty() {
+            return;
+        }
+        update_discover_card_frame(ui, target_id, imgs[0].clone(), true);
+        *ms
+    };
+    *tick.borrow_mut() = 0;
+    let ui_w = ui.as_weak();
+    let c_frames = anim_frames.clone();
+    let c_tick = tick.clone();
+    let c_hov = hovered_id.clone();
+    let tid = target_id.to_string();
+    anim_timer.start(TimerMode::Repeated, Duration::from_millis(frame_ms as u64), move || {
+        let Some(ui) = ui_w.upgrade() else { return };
+        if ui.get_active_nav() != 1
+            || ui.get_discover_tab() != 0
+            || c_hov.borrow().as_str() != tid.as_str()
+        {
+            return;
+        }
+        let next = {
+            let mut t = c_tick.borrow_mut();
+            *t = t.wrapping_add(1);
+            *t
+        };
+        if let Some((id, imgs, _)) = c_frames.borrow().as_ref() {
+            if id == &tid && !imgs.is_empty() {
+                update_discover_card_frame(&ui, &tid, imgs[next % imgs.len()].clone(), true);
+            }
+        }
+    });
 }
 
 fn start_hover_playback_timer(

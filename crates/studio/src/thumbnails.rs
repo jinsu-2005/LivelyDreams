@@ -26,6 +26,8 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_RESIZETOFIT,
     SIIGBF_THUMBNAILONLY,
@@ -138,16 +140,19 @@ pub fn render_wallpaper_rgba(wp: &WallpaperEntry, width: u32, height: u32) -> Ve
                     candidates.push(p.clone());
                 }
                 for c in [
+                    "thumb.png",
                     "lively_t.jpg",
                     "lively_t.png",
                     "lively_p.gif",
                     "preview.gif",
+                    "previews.gif",
                     "original-preview.gif",
                     "preview.jpg",
                     "preview.png",
                     "thumbnail.jpg",
+                    "thumbnails.jpg",
                     "thumbnail.png",
-                    "thumb.png",
+                    "thumbnails.png",
                 ] {
                     candidates.push(c.to_string());
                 }
@@ -261,7 +266,7 @@ pub fn extract_animated_preview(
                 if let Some(pf) = &wp.preview_file {
                     cands.push(pf.clone());
                 }
-                for c in ["lively_p.gif", "preview.gif", "original-preview.gif", "thumb.gif"] {
+                for c in ["lively_p.gif", "preview.gif", "previews.gif", "original-preview.gif", "thumb.gif"] {
                     cands.push(c.to_string());
                 }
                 cands.iter().find_map(|c| {
@@ -297,20 +302,7 @@ pub fn extract_animated_preview(
 
             let result = match preview {
                 Some(p) if p.frames.len() >= 2 => p,
-                _ => {
-                    if is_cancelled() {
-                        return None;
-                    }
-                    // Smooth subtle Ken-Burns fallback for web wallpapers without a bundled GIF
-                    let poster = render_wallpaper_rgba(wp, ANIM_W, ANIM_H);
-                    if is_cancelled() {
-                        return None;
-                    }
-                    AnimatedPreview {
-                        frames: synthesize_smooth_preview_frames(&poster, ANIM_W, ANIM_H),
-                        frame_ms: 95,
-                    }
-                }
+                _ => return None,
             };
             if result.frames.len() >= 2 && !is_cancelled() {
                 save_anim_cache(&wp.id, &result);
@@ -943,7 +935,7 @@ fn nv12_cover_to_rgba(
 
 /// Decodes up to `max_frames` evenly sampled frames from an animated GIF via WIC,
 /// preserving authentic frame delay timing.
-fn decode_wic_gif_file_frames(
+pub fn decode_wic_gif_file_frames(
     path: &str,
     target_w: u32,
     target_h: u32,
@@ -1286,49 +1278,138 @@ pub fn encode_png_wic(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Resu
     }
 }
 
-/// Generates a smooth, looping 12-frame subtle cinematic parallax/breath preview (`480×270`)
-/// from a high-resolution poster image (used when an imported web wallpaper lacks an animated GIF).
-pub fn synthesize_smooth_preview_frames(src_rgba: &[u8], src_w: u32, src_h: u32) -> Vec<Vec<u8>> {
-    let count = 12usize;
-    let mut frames = Vec::with_capacity(count);
-    for i in 0..count {
-        let phase = (i as f32 / count as f32) * std::f32::consts::TAU;
-        let zoom = 1.04 + 0.03 * phase.sin();
-        let pan_x = 0.018 * phase.cos();
-        let pan_y = 0.012 * (phase * 2.0).sin();
-        let shimmer = 1.0 + 0.04 * phase.sin();
-        let mut out = vec![0u8; (ANIM_W * ANIM_H * 4) as usize];
-        let max_x = src_w.saturating_sub(1) as f32;
-        let max_y = src_h.saturating_sub(1) as f32;
-        for y in 0..ANIM_H {
-            let v = (y as f32 + 0.5) / ANIM_H as f32;
-            let sv = ((v - 0.5) / zoom + 0.5 + pan_y).clamp(0.0, 1.0) * max_y;
-            let y0 = sv.floor() as u32;
-            let y1 = (y0 + 1).min(src_h - 1);
-            let fy = sv - y0 as f32;
-            for x in 0..ANIM_W {
-                let u = (x as f32 + 0.5) / ANIM_W as f32;
-                let su = ((u - 0.5) / zoom + 0.5 + pan_x).clamp(0.0, 1.0) * max_x;
-                let x0 = su.floor() as u32;
-                let x1 = (x0 + 1).min(src_w - 1);
-                let fx = su - x0 as f32;
-                let i00 = ((y0 * src_w + x0) * 4) as usize;
-                let i10 = ((y0 * src_w + x1) * 4) as usize;
-                let i01 = ((y1 * src_w + x0) * 4) as usize;
-                let i11 = ((y1 * src_w + x1) * 4) as usize;
-                let d = ((y * ANIM_W + x) * 4) as usize;
-                for c in 0..3 {
-                    let top = src_rgba[i00 + c] as f32 * (1.0 - fx) + src_rgba[i10 + c] as f32 * fx;
-                    let bot = src_rgba[i01 + c] as f32 * (1.0 - fx) + src_rgba[i11 + c] as f32 * fx;
-                    let val = (top * (1.0 - fy) + bot * fy) * shimmer;
-                    out[d + c] = val.round().clamp(0.0, 255.0) as u8;
+/// Captures real animated live WebGL/HTML frames using sibling `LivelyDreamsWebHelper.exe --capture-preview`
+/// (with isolated WebView2 profile so it never collides with an active desktop wallpaper).
+/// Returns `(poster_640x360, frames_480x270)` when at least 2 non-blank frames are captured.
+pub fn capture_live_web_frames(
+    pkg_dir: &Path,
+    entry_file: &str,
+    count: usize,
+) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+    let exe = std::env::current_exe().ok()?;
+    let helper = exe.parent()?.join("LivelyDreamsWebHelper.exe");
+    if !helper.is_file() {
+        return None;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_dir = std::env::temp_dir().join(format!("ld_cap_{}_{}", std::process::id(), stamp));
+    fs::create_dir_all(&tmp_dir).ok()?;
+    let data_dir = studio_core::app_data_dir()
+        .join("Cache")
+        .join("WebView2PreviewData");
+    let _ = fs::create_dir_all(&data_dir);
+
+    let mut cmd = std::process::Command::new(&helper);
+    cmd.args([
+        "--capture-preview",
+        &tmp_dir.display().to_string(),
+        "--dir",
+        &pkg_dir.display().to_string(),
+        "--entry",
+        entry_file,
+        "--data-dir",
+        &data_dir.display().to_string(),
+        "--width",
+        "640",
+        "--height",
+        "360",
+        "--frames",
+        &count.clamp(4, 16).to_string(),
+        "--interval-ms",
+        "180",
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+    let ok = match cmd.spawn() {
+        Ok(mut child) => {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(18);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status.success(),
+                    Ok(None) => {
+                        if std::time::Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break false;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                    }
+                    Err(_) => break false,
                 }
-                out[d + 3] = 255;
             }
         }
-        frames.push(out);
+        Err(_) => false,
+    };
+
+    let mut paths: Vec<std::path::PathBuf> = fs::read_dir(&tmp_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("png"))
+                .unwrap_or(false)
+        })
+        .collect();
+    paths.sort();
+
+    let mut raw_640: Vec<Vec<u8>> = Vec::new();
+    let mut frames_480: Vec<Vec<u8>> = Vec::new();
+    for p in &paths {
+        let ps = p.display().to_string();
+        if let Some(f640) = decode_wic_file_cover(&ps, 640, 360) {
+            if let Some(f480) = decode_wic_file_cover(&ps, ANIM_W, ANIM_H) {
+                raw_640.push(f640);
+                frames_480.push(f480);
+            }
+        }
     }
-    frames
+    let _ = fs::remove_dir_all(&tmp_dir);
+
+    if (!ok && frames_480.len() < 2) || frames_480.is_empty() {
+        return None;
+    }
+
+    // Skip leading black/loading frames if later frames have visible artwork
+    let mean_luma = |rgba: &[u8]| -> f32 {
+        if rgba.is_empty() {
+            return 0.0;
+        }
+        let mut sum = 0u64;
+        let step = (rgba.len() / 4 / 256).max(1) * 4;
+        let mut n = 0u64;
+        let mut i = 0usize;
+        while i + 2 < rgba.len() {
+            sum += (rgba[i] as u64 * 299 + rgba[i + 1] as u64 * 587 + rgba[i + 2] as u64 * 114) / 1000;
+            n += 1;
+            i += step;
+        }
+        if n == 0 { 0.0 } else { sum as f32 / n as f32 }
+    };
+    let lumas: Vec<f32> = raw_640.iter().map(|f| mean_luma(f)).collect();
+    let max_luma = lumas.iter().copied().fold(0.0f32, f32::max);
+    if max_luma < 3.0 {
+        return None;
+    }
+    let keep: Vec<usize> = lumas
+        .iter()
+        .enumerate()
+        .filter(|(_, &l)| l >= 4.0 || max_luma < 8.0)
+        .map(|(i, _)| i)
+        .collect();
+    if keep.is_empty() {
+        return None;
+    }
+    let poster = raw_640[keep[keep.len() / 2]].clone();
+    let anim: Vec<Vec<u8>> = keep.into_iter().map(|i| frames_480[i].clone()).collect();
+    Some((poster, anim))
 }
 
 /// Generates crisp `thumb.png` (`640×360`) AND animated `preview.gif` (`480×270`) directly inside
@@ -1377,7 +1458,7 @@ pub fn generate_package_previews(pkg_dir: &Path, entry: &mut WallpaperEntry) {
                 .map(|f| pkg_dir.join(f))
                 .filter(|p| p.is_file())
                 .or_else(|| {
-                    ["preview.gif", "lively_p.gif", "original-preview.gif"]
+                    ["preview.gif", "previews.gif", "lively_p.gif", "original-preview.gif"]
                         .iter()
                         .map(|n| pkg_dir.join(n))
                         .find(|p| p.is_file())
@@ -1409,22 +1490,32 @@ pub fn generate_package_previews(pkg_dir: &Path, entry: &mut WallpaperEntry) {
                 })
                 .unwrap_or(false);
 
-            // Ensure crisp static thumb.png from best image inside package
-            let poster_640 = find_best_web_poster_rgba(pkg_dir, entry, 640, 360);
-            if let Some(ref hi) = poster_640 {
-                if encode_png_wic(&thumb_out, 640, 360, hi).is_ok() {
-                    entry.thumb_file = Some("thumb.png".into());
-                }
-            }
-
-            // If no real multi-frame GIF existed, synthesize a crisp looping 480×270 preview.gif!
+            // If no real multi-frame GIF existed, capture genuine live animated WebView2 frames
+            // (zero fake Ken-Burns camera panning!).
             if !has_real_gif {
-                if let Some(hi) = poster_640 {
-                    let frames = synthesize_smooth_preview_frames(&hi, 640, 360);
-                    if encode_gif89a_to_file(&gif_out, ANIM_W as u16, ANIM_H as u16, &frames, 9)
-                        .is_ok()
+                let entry_file = entry.entry_file.as_deref().unwrap_or("index.html");
+                if let Some((cap_poster, cap_frames)) = capture_live_web_frames(pkg_dir, entry_file, 10) {
+                    if encode_png_wic(&thumb_out, 640, 360, &cap_poster).is_ok() {
+                        entry.thumb_file = Some("thumb.png".into());
+                    }
+                    if cap_frames.len() >= 2
+                        && encode_gif89a_to_file(&gif_out, ANIM_W as u16, ANIM_H as u16, &cap_frames, 12)
+                            .is_ok()
                     {
                         entry.preview_file = Some("preview.gif".into());
+                    }
+                } else {
+                    let poster_640 = find_best_web_poster_rgba(pkg_dir, entry, 640, 360);
+                    if let Some(ref hi) = poster_640 {
+                        if encode_png_wic(&thumb_out, 640, 360, hi).is_ok() {
+                            entry.thumb_file = Some("thumb.png".into());
+                        }
+                    }
+                }
+            } else if !thumb_out.is_file() {
+                if let Some(ref hi) = find_best_web_poster_rgba(pkg_dir, entry, 640, 360) {
+                    if encode_png_wic(&thumb_out, 640, 360, hi).is_ok() {
+                        entry.thumb_file = Some("thumb.png".into());
                     }
                 }
             }
@@ -1477,13 +1568,15 @@ fn find_best_web_poster_rgba(
         cands.push(t.clone());
     }
     for c in [
+        "thumb.png",
         "preview.png",
         "preview.jpg",
         "thumbnail.jpg",
+        "thumbnails.jpg",
         "thumbnail.png",
+        "thumbnails.png",
         "lively_t.jpg",
         "lively_t.png",
-        "thumb.png",
         "assets/reflection.png",
         "images/screenshot.jpg",
         "social.jpg",
@@ -2151,9 +2244,9 @@ mod tests {
                     thumb_path.is_file(),
                     "Missing thumbnail {thumb_name} in {dir_name}"
                 );
-                let hi = decode_wic_file_cover(&thumb_path.display().to_string(), 640, 360)
+                let f = decode_wic_file_cover(&thumb_path.display().to_string(), ANIM_W, ANIM_H)
                     .unwrap_or_else(|| panic!("Failed decoding {thumb_name} in {dir_name}"));
-                let frames = synthesize_smooth_preview_frames(&hi, 640, 360);
+                let frames = vec![f];
                 encode_gif89a_to_file(&preview_path, ANIM_W as u16, ANIM_H as u16, &frames, 9)
                     .unwrap_or_else(|e| panic!("GIF encode failed for {dir_name}: {e}"));
                 generated_gifs += 1;
@@ -2239,9 +2332,9 @@ mod tests {
             if need_preview_gif {
                 let tb = thumb_bytes
                     .unwrap_or_else(|| panic!("Missing thumb entry {thumb_entry:?} in {zip_name}"));
-                let hi = decode_wic_bytes_cover(&tb, 640, 360)
+                let f = decode_wic_bytes_cover(&tb, ANIM_W, ANIM_H)
                     .unwrap_or_else(|| panic!("WIC decode failed for thumb in {zip_name}"));
-                let frames = synthesize_smooth_preview_frames(&hi, 640, 360);
+                let frames = vec![f];
                 let gif = encode_gif89a_bytes(ANIM_W as u16, ANIM_H as u16, &frames, 9)
                     .unwrap_or_else(|e| panic!("GIF encode failed for {zip_name}: {e}"));
                 assert!(gif.len() > 10_000 && &gif[..6] == b"GIF89a");

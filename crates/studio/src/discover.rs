@@ -46,6 +46,8 @@ pub struct DiscoverWallpaper {
     #[serde(default)]
     pub thumb_url: String,
     #[serde(default)]
+    pub preview_url: String,
+    #[serde(default)]
     pub download_url: String,
     #[serde(default)]
     pub sha256: String,
@@ -291,6 +293,7 @@ pub fn starter_catalog() -> DiscoverCatalog {
                 size_mb: 0.2,
                 resolution: "Responsive Web".into(),
                 thumb_url: String::new(),
+                preview_url: String::new(),
                 download_url: String::new(),
                 sha256: String::new(),
                 preview_accent: "#38BDF8".into(),
@@ -307,6 +310,7 @@ pub fn starter_catalog() -> DiscoverCatalog {
                 size_mb: 0.2,
                 resolution: "Responsive Web".into(),
                 thumb_url: String::new(),
+                preview_url: String::new(),
                 download_url: String::new(),
                 sha256: String::new(),
                 preview_accent: "#F472B6".into(),
@@ -323,6 +327,7 @@ pub fn starter_catalog() -> DiscoverCatalog {
                 size_mb: 0.2,
                 resolution: "Responsive Web".into(),
                 thumb_url: String::new(),
+                preview_url: String::new(),
                 download_url: String::new(),
                 sha256: String::new(),
                 preview_accent: "#A78BFA".into(),
@@ -339,6 +344,7 @@ pub fn starter_catalog() -> DiscoverCatalog {
                 size_mb: 0.2,
                 resolution: "Responsive Web".into(),
                 thumb_url: String::new(),
+                preview_url: String::new(),
                 download_url: String::new(),
                 sha256: String::new(),
                 preview_accent: "#34D399".into(),
@@ -355,6 +361,7 @@ pub fn starter_catalog() -> DiscoverCatalog {
                 size_mb: 0.2,
                 resolution: "Responsive Web".into(),
                 thumb_url: String::new(),
+                preview_url: String::new(),
                 download_url: String::new(),
                 sha256: String::new(),
                 preview_accent: "#818CF8".into(),
@@ -538,6 +545,55 @@ pub fn cached_thumb_path(id: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Returns local cached path for a Discover wallpaper's animated `preview.gif` if already fetched.
+pub fn cached_preview_gif_path(id: &str) -> Option<PathBuf> {
+    let dir = discover_cache_dir().join("previews");
+    let safe_id: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let p = dir.join(format!("{safe_id}.gif"));
+    if p.is_file() && fs::metadata(&p).map(|m| m.len() > 1024).unwrap_or(false) {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+/// Lazily downloads & caches a Discover wallpaper's animated `preview.gif` into `<AppData>/Cache/Discover/previews/`.
+pub fn fetch_preview_gif_cached(id: &str, url: &str) -> Option<PathBuf> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || !trimmed.starts_with("https://") {
+        return None;
+    }
+    if let Some(p) = cached_preview_gif_path(id) {
+        return Some(p);
+    }
+    let dir = discover_cache_dir().join("previews");
+    let _ = fs::create_dir_all(&dir);
+    let safe_id: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let dst = dir.join(format!("{safe_id}.gif"));
+    let tmp = dir.join(format!("{safe_id}.gif.part"));
+    match winhttp_download_to_file(trimmed, &tmp, |_| {}) {
+        Ok(_) => {
+            let _ = fs::remove_file(&dst);
+            if fs::rename(&tmp, &dst).is_ok() {
+                Some(dst)
+            } else {
+                let _ = fs::remove_file(&tmp);
+                None
+            }
+        }
+        Err(_) => {
+            let _ = fs::remove_file(&tmp);
+            None
+        }
+    }
 }
 
 fn fetch_url_with_etag(url: &str, cache_dir: &Path, key: &str) -> Result<String, String> {

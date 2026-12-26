@@ -325,6 +325,9 @@ pub struct LivelyPropDef {
     pub max: f64,
     pub step: f64,
     pub options: Vec<String>,
+    /// Underlying raw string values for WE `combo` / DesktopHut `seg` options (empty = integer index).
+    #[serde(default)]
+    pub option_values: Vec<String>,
     #[serde(default)]
     pub folder: String,
 }

@@ -901,11 +901,23 @@ fn classify_directory(dir: &Path, managed: bool) -> Option<WallpaperEntry> {
     let thumb_file = info
         .as_ref()
         .and_then(|i| i.thumbnail.clone())
-        .filter(|f| !f.is_empty() && dir.join(f).is_file());
+        .filter(|f| !f.is_empty() && dir.join(f).is_file())
+        .or_else(|| {
+            ["thumb.png", "thumbnail.png", "thumbnails.png", "thumbnail.jpg", "thumbnails.jpg", "preview.png", "preview.jpg"]
+                .iter()
+                .find(|n| dir.join(n).is_file())
+                .map(|s| (*s).to_string())
+        });
     let preview_file = info
         .as_ref()
         .and_then(|i| i.preview.clone())
-        .filter(|f| !f.is_empty() && dir.join(f).is_file());
+        .filter(|f| !f.is_empty() && dir.join(f).is_file())
+        .or_else(|| {
+            ["preview.gif", "previews.gif", "lively_p.gif", "original-preview.gif"]
+                .iter()
+                .find(|n| dir.join(n).is_file())
+                .map(|s| (*s).to_string())
+        });
 
     let (size_bytes, has_3d) = dir_stats(dir);
     let size_mb = size_bytes as f32 / (1024.0 * 1024.0);
@@ -1354,9 +1366,10 @@ pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<(), String
     Ok(())
 }
 
-/// Loads customizable properties for a web wallpaper from EITHER:
-/// 1. Lively Wallpaper `LivelyProperties.json`, OR
-/// 2. Wallpaper Engine `project.json` (`general.properties`)
+/// Loads customizable properties for a web wallpaper from:
+/// 1. Lively Wallpaper `LivelyProperties.json`,
+/// 2. Wallpaper Engine `project.json` (`general.properties`), or
+/// 3. DesktopHut WebGL `wallpaper.js` (+ optional `engine.js` common Lens/Clock/Quality controls)
 /// from a folder or ZIP archive without full extraction!
 pub fn load_lively_properties(
     source: &str,
@@ -1370,9 +1383,649 @@ pub fn load_lively_properties(
         }
     }
     if let Some(raw) = read_named_json_from_source(path, "project.json") {
-        return parse_wallpaper_engine_project_props(&raw, Some(path), overrides);
+        let props = parse_wallpaper_engine_project_props(&raw, Some(path), overrides);
+        if !props.is_empty() {
+            return props;
+        }
+    }
+    if let Some(wp_js) = read_named_json_from_source(path, "wallpaper.js") {
+        let eng_js = read_named_json_from_source(path, "engine.js");
+        let props = parse_desktophut_js_props(&wp_js, eng_js.as_deref(), overrides);
+        if !props.is_empty() {
+            return props;
+        }
     }
     Vec::new()
+}
+
+/// Extracts a balanced delimited block (`{...}` or `[...]`) starting at the first `open`
+/// character after `marker` (skipping single/double-quoted JS string literals).
+fn extract_balanced_after(src: &str, marker_pos: usize, open: char, close: char) -> Option<&str> {
+    let bytes = src.as_bytes();
+    let mut start = None;
+    let mut i = marker_pos;
+    while i < bytes.len() {
+        if bytes[i] == open as u8 {
+            start = Some(i);
+            break;
+        }
+        i += 1;
+    }
+    let start = start?;
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut j = start;
+    while j < bytes.len() {
+        let b = bytes[j];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            j += 1;
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            quote = Some(b);
+            j += 1;
+            continue;
+        }
+        // Skip JS line comments // ...
+        if b == b'/' && j + 1 < bytes.len() && bytes[j + 1] == b'/' {
+            while j < bytes.len() && bytes[j] != b'\n' {
+                j += 1;
+            }
+            continue;
+        }
+        // Skip JS block comments /* ... */
+        if b == b'/' && j + 1 < bytes.len() && bytes[j + 1] == b'*' {
+            j += 2;
+            while j + 1 < bytes.len() && !(bytes[j] == b'*' && bytes[j + 1] == b'/') {
+                j += 1;
+            }
+            j = (j + 2).min(bytes.len());
+            continue;
+        }
+        if b == open as u8 {
+            depth += 1;
+        } else if b == close as u8 {
+            depth -= 1;
+            if depth == 0 {
+                return src.get(start..=j);
+            }
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Converts a JS object/array literal snippet (single-quoted strings, unquoted keys,
+/// trailing commas) into strict JSON suitable for `serde_json`.
+fn js_literal_to_json(js: &str) -> String {
+    let bytes = js.as_bytes();
+    let mut out = String::with_capacity(js.len() + 32);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        // Line comment
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        // Single-quoted JS string -> double-quoted JSON string
+        if b == b'\'' {
+            out.push('"');
+            i += 1;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < bytes.len() {
+                    let next = bytes[i + 1];
+                    if next == b'\'' {
+                        out.push('\'');
+                    } else {
+                        out.push('\\');
+                        out.push(next as char);
+                    }
+                    i += 2;
+                    continue;
+                }
+                if c == b'"' {
+                    out.push_str("\\\"");
+                    i += 1;
+                    continue;
+                }
+                if c == b'\'' {
+                    i += 1;
+                    break;
+                }
+                let ch = js[i..].chars().next().unwrap_or(' ');
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            out.push('"');
+            continue;
+        }
+        // Double-quoted JSON string: copy verbatim
+        if b == b'"' {
+            out.push('"');
+            i += 1;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < bytes.len() {
+                    let ch = js[i + 1..].chars().next().unwrap_or(' ');
+                    out.push('\\');
+                    out.push(ch);
+                    i += 1 + ch.len_utf8();
+                    continue;
+                }
+                out.push(c as char);
+                i += 1;
+                if c == b'"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        // Unquoted object key identifier immediately followed by ':'
+        if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
+            let prev = out.bytes().rev().find(|c| !c.is_ascii_whitespace());
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+            {
+                i += 1;
+            }
+            let ident = &js[start..i];
+            let mut k = i;
+            while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            let is_key = matches!(prev, Some(b'{') | Some(b','))
+                && k < bytes.len()
+                && bytes[k] == b':';
+            if is_key {
+                out.push('"');
+                out.push_str(ident);
+                out.push('"');
+            } else {
+                out.push_str(ident);
+            }
+            continue;
+        }
+        let ch = js[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    sanitize_relaxed_json(&out)
+}
+
+/// Parses DesktopHut WebGL `wallpaper.js` (`MOODS`, `defaults`, `ui`) + optional `engine.js`
+/// common controls (`Lens`, `Clock`, `Audio & Quality`) into `LivelyPropDef`.
+pub fn parse_desktophut_js_props(
+    wallpaper_js: &str,
+    engine_js: Option<&str>,
+    overrides: &HashMap<String, PropValue>,
+) -> Vec<LivelyPropDef> {
+    if !wallpaper_js.contains("Wallpaper(") {
+        return Vec::new();
+    }
+
+    // 1. Parse ordered MOODS: { key: { name: "Label", ... }, ... }
+    let mut moods: Vec<(String, String)> = Vec::new();
+    if let Some(mpos) = wallpaper_js.find("MOODS") {
+        if let Some(block) = extract_balanced_after(wallpaper_js, mpos, '{', '}') {
+            let json_str = js_literal_to_json(block);
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(&json_str)
+            {
+                for (k, v) in map {
+                    let name = v
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or(&k)
+                        .to_string();
+                    moods.push((k, name));
+                }
+            }
+        }
+    }
+
+    // 2. Seed defaults with DesktopHut engine.js COMMON defaults, then overlay wallpaper.js defaults
+    let mut defaults: HashMap<String, serde_json::Value> = HashMap::new();
+    for (k, v) in [
+        ("vignette", serde_json::json!(0.55)),
+        ("grain", serde_json::json!(0.3)),
+        ("clock", serde_json::json!(true)),
+        ("clockPos", serde_json::json!("top")),
+        ("h24", serde_json::json!(true)),
+        ("seconds", serde_json::json!(false)),
+        ("date", serde_json::json!(true)),
+        ("clockSize", serde_json::json!(1.0)),
+        ("glass", serde_json::json!("clear")),
+        ("refract", serde_json::json!(1.0)),
+        ("music", serde_json::json!(true)),
+        ("quality", serde_json::json!("auto")),
+        ("fps", serde_json::json!(60)),
+    ] {
+        defaults.insert(k.into(), v);
+    }
+    if let Some(wp_call) = wallpaper_js.find("Wallpaper(") {
+        if let Some(d_rel) = wallpaper_js[wp_call..].find("defaults:") {
+            if let Some(block) = extract_balanced_after(wallpaper_js, wp_call + d_rel + 9, '{', '}') {
+                let json_str = js_literal_to_json(block);
+                if let Ok(serde_json::Value::Object(map)) =
+                    serde_json::from_str::<serde_json::Value>(&json_str)
+                {
+                    for (k, v) in map {
+                        defaults.insert(k, v);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+
+    let push_section_label = |out: &mut Vec<LivelyPropDef>, title: &str| {
+        if title.trim().is_empty() {
+            return;
+        }
+        out.push(LivelyPropDef {
+            key: format!("__sec_{}", title.to_ascii_lowercase().replace(' ', "_")),
+            label: title.to_string(),
+            kind: LivelyPropKind::Label,
+            value: PropValue::String(String::new()),
+            min: 0.0,
+            max: 0.0,
+            step: 0.0,
+            options: Vec::new(),
+            option_values: Vec::new(),
+            folder: String::new(),
+        });
+    };
+
+    // 3. Parse `ui: [ ... ]` handling spread `...[ ... ]` and `Object.entries(MOODS).map(...)`
+    if let Some(wp_call) = wallpaper_js.find("Wallpaper(") {
+        if let Some(u_rel) = wallpaper_js[wp_call..].find("ui:") {
+            if let Some(ui_block) = extract_balanced_after(wallpaper_js, wp_call + u_rel + 3, '[', ']') {
+                // Replace `Object.entries(MOODS).map(...)` with an inline JSON array of [key, name]
+                let moods_arr_json = serde_json::to_string(
+                    &moods
+                        .iter()
+                        .map(|(k, n)| serde_json::json!([k, n]))
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap_or_else(|_| "[]".into());
+                let mut norm = String::with_capacity(ui_block.len() + moods_arr_json.len());
+                let mut rest = ui_block;
+                while let Some(pos) = rest.find("Object.entries(MOODS)") {
+                    norm.push_str(&rest[..pos]);
+                    let after = &rest[pos..];
+                    // Consume through `.map(([k, m]) => [k, m.name])`
+                    let consumed = if let Some(arrow) = after.find("=>") {
+                        let tail = &after[arrow + 2..];
+                        if let Some(br) = extract_balanced_after(tail, 0, '[', ']') {
+                            let br_end = br.as_ptr() as usize - after.as_ptr() as usize + br.len();
+                            let after_br = &after[br_end..];
+                            if let Some(rp) = after_br.find(')') {
+                                br_end + rp + 1
+                            } else {
+                                br_end
+                            }
+                        } else {
+                            after.find(')').map(|p| p + 1).unwrap_or(after.len())
+                        }
+                    } else {
+                        "Object.entries(MOODS)".len()
+                    };
+                    norm.push_str(&moods_arr_json);
+                    rest = &after[consumed..];
+                }
+                norm.push_str(rest);
+
+                // Extract each section `['Title', [ ... ]]` cleanly by scanning `...[`.
+                let cleaned_spread = norm.replace("...[", ",");
+                // Removing `...[` requires also balancing the matching closing `]` at the end:
+                let mut balanced = String::with_capacity(cleaned_spread.len());
+                if norm.contains("...[") {
+                    let bytes = norm.as_bytes();
+                    let mut depth = 0i32;
+                    let mut spread_depths: Vec<i32> = Vec::new();
+                    let mut quote: Option<u8> = None;
+                    let mut escaped = false;
+                    let mut i = 0;
+                    while i < bytes.len() {
+                        let b = bytes[i];
+                        if let Some(q) = quote {
+                            balanced.push(b as char);
+                            if escaped {
+                                escaped = false;
+                            } else if b == b'\\' {
+                                escaped = true;
+                            } else if b == q {
+                                quote = None;
+                            }
+                            i += 1;
+                            continue;
+                        }
+                        if b == b'\'' || b == b'"' {
+                            quote = Some(b);
+                            balanced.push(b as char);
+                            i += 1;
+                            continue;
+                        }
+                        if b == b'.' && bytes[i..].starts_with(b"...[") {
+                            spread_depths.push(depth + 1);
+                            depth += 1;
+                            i += 4;
+                            continue;
+                        }
+                        if b == b'[' {
+                            depth += 1;
+                            balanced.push('[');
+                            i += 1;
+                            continue;
+                        }
+                        if b == b']' {
+                            if spread_depths.last() == Some(&depth) {
+                                spread_depths.pop();
+                                depth -= 1;
+                                i += 1;
+                                continue;
+                            }
+                            depth -= 1;
+                            balanced.push(']');
+                            i += 1;
+                            continue;
+                        }
+                        let ch = norm[i..].chars().next().unwrap_or(' ');
+                        balanced.push(ch);
+                        i += ch.len_utf8();
+                    }
+                } else {
+                    balanced = norm;
+                }
+
+                let json_str = js_literal_to_json(&balanced);
+                if let Ok(serde_json::Value::Array(sections)) =
+                    serde_json::from_str::<serde_json::Value>(&json_str)
+                {
+                    for sec in sections {
+                        let Some(sec_arr) = sec.as_array() else { continue };
+                        if sec_arr.len() < 2 { continue }
+                        let Some(sec_title) = sec_arr[0].as_str() else { continue };
+                        let Some(rows) = sec_arr[1].as_array() else { continue };
+                        let mut sec_header_added = false;
+                        for row in rows {
+                            let Some(r) = row.as_array() else { continue };
+                            if r.len() < 3 { continue }
+                            let Some(key) = r[0].as_str() else { continue };
+                            let Some(rtype) = r[1].as_str() else { continue };
+                            let Some(label) = r[2].as_str() else { continue };
+                            if !seen_keys.insert(key.to_string()) {
+                                continue;
+                            }
+                            if !sec_header_added {
+                                push_section_label(&mut out, sec_title);
+                                sec_header_added = true;
+                            }
+                            match rtype {
+                                "range" => {
+                                    let min = r.get(3).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                    let max = r.get(4).and_then(|v| v.as_f64()).unwrap_or(2.0);
+                                    let def = defaults
+                                        .get(key)
+                                        .and_then(|v| v.as_f64())
+                                        .unwrap_or(1.0)
+                                        .clamp(min, max);
+                                    let value = overrides
+                                        .get(key)
+                                        .cloned()
+                                        .unwrap_or(PropValue::Number(def));
+                                    out.push(LivelyPropDef {
+                                        key: key.into(),
+                                        label: label.into(),
+                                        kind: LivelyPropKind::Slider,
+                                        value,
+                                        min,
+                                        max,
+                                        step: 0.05,
+                                        options: Vec::new(),
+                                        option_values: Vec::new(),
+                                        folder: String::new(),
+                                    });
+                                }
+                                "toggle" => {
+                                    let def = defaults
+                                        .get(key)
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false);
+                                    let value = overrides
+                                        .get(key)
+                                        .cloned()
+                                        .unwrap_or(PropValue::Bool(def));
+                                    out.push(LivelyPropDef {
+                                        key: key.into(),
+                                        label: label.into(),
+                                        kind: LivelyPropKind::Checkbox,
+                                        value,
+                                        min: 0.0,
+                                        max: 1.0,
+                                        step: 1.0,
+                                        options: Vec::new(),
+                                        option_values: Vec::new(),
+                                        folder: String::new(),
+                                    });
+                                }
+                                "seg" => {
+                                    let mut options = Vec::new();
+                                    let mut option_values = Vec::new();
+                                    if let Some(pairs) = r.get(3).and_then(|v| v.as_array()) {
+                                        for pair in pairs {
+                                            if let Some(pa) = pair.as_array() {
+                                                if pa.len() >= 2 {
+                                                    let val_s = match &pa[0] {
+                                                        serde_json::Value::String(s) => s.clone(),
+                                                        other => other.to_string(),
+                                                    };
+                                                    let lbl_s = pa[1]
+                                                        .as_str()
+                                                        .unwrap_or(&val_s)
+                                                        .to_string();
+                                                    option_values.push(val_s);
+                                                    options.push(lbl_s);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if options.is_empty() && key == "mood" {
+                                        for (k, n) in &moods {
+                                            option_values.push(k.clone());
+                                            options.push(n.clone());
+                                        }
+                                    }
+                                    let def_val = defaults
+                                        .get(key)
+                                        .map(|v| match v {
+                                            serde_json::Value::String(s) => s.clone(),
+                                            other => other.to_string(),
+                                        })
+                                        .or_else(|| option_values.first().cloned())
+                                        .unwrap_or_default();
+                                    let value = overrides
+                                        .get(key)
+                                        .cloned()
+                                        .unwrap_or(PropValue::String(def_val));
+                                    out.push(LivelyPropDef {
+                                        key: key.into(),
+                                        label: label.into(),
+                                        kind: LivelyPropKind::Dropdown,
+                                        value,
+                                        min: 0.0,
+                                        max: options.len().saturating_sub(1) as f64,
+                                        step: 1.0,
+                                        options,
+                                        option_values,
+                                        folder: String::new(),
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Append standard DesktopHut engine.js controls (Lens, Clock, Audio & Quality)
+    if let Some(eng) = engine_js {
+        if eng.contains("vignette") && eng.contains("clockPos") {
+            let add_slider = |out: &mut Vec<LivelyPropDef>,
+                              seen: &mut HashSet<String>,
+                              key: &str,
+                              label: &str,
+                              min: f64,
+                              max: f64| {
+                if !seen.insert(key.into()) {
+                    return;
+                }
+                let def = defaults.get(key).and_then(|v| v.as_f64()).unwrap_or(min);
+                let value = overrides.get(key).cloned().unwrap_or(PropValue::Number(def));
+                out.push(LivelyPropDef {
+                    key: key.into(),
+                    label: label.into(),
+                    kind: LivelyPropKind::Slider,
+                    value,
+                    min,
+                    max,
+                    step: 0.05,
+                    options: Vec::new(),
+                    option_values: Vec::new(),
+                    folder: String::new(),
+                });
+            };
+            let add_toggle = |out: &mut Vec<LivelyPropDef>,
+                              seen: &mut HashSet<String>,
+                              key: &str,
+                              label: &str| {
+                if !seen.insert(key.into()) {
+                    return;
+                }
+                let def = defaults.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+                let value = overrides.get(key).cloned().unwrap_or(PropValue::Bool(def));
+                out.push(LivelyPropDef {
+                    key: key.into(),
+                    label: label.into(),
+                    kind: LivelyPropKind::Checkbox,
+                    value,
+                    min: 0.0,
+                    max: 1.0,
+                    step: 1.0,
+                    options: Vec::new(),
+                    option_values: Vec::new(),
+                    folder: String::new(),
+                });
+            };
+            let add_seg = |out: &mut Vec<LivelyPropDef>,
+                           seen: &mut HashSet<String>,
+                           key: &str,
+                           label: &str,
+                           pairs: &[(&str, &str)]| {
+                if !seen.insert(key.into()) {
+                    return;
+                }
+                let option_values: Vec<String> = pairs.iter().map(|(v, _)| (*v).into()).collect();
+                let options: Vec<String> = pairs.iter().map(|(_, l)| (*l).into()).collect();
+                let def = defaults
+                    .get(key)
+                    .map(|v| match v {
+                        serde_json::Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .or_else(|| option_values.first().cloned())
+                    .unwrap_or_default();
+                let value = overrides.get(key).cloned().unwrap_or(PropValue::String(def));
+                out.push(LivelyPropDef {
+                    key: key.into(),
+                    label: label.into(),
+                    kind: LivelyPropKind::Dropdown,
+                    value,
+                    min: 0.0,
+                    max: options.len().saturating_sub(1) as f64,
+                    step: 1.0,
+                    options,
+                    option_values,
+                    folder: String::new(),
+                });
+            };
+
+            push_section_label(&mut out, "Lens");
+            add_slider(&mut out, &mut seen_keys, "vignette", "Vignette", 0.0, 1.0);
+            add_slider(&mut out, &mut seen_keys, "grain", "Film grain", 0.0, 1.0);
+
+            push_section_label(&mut out, "Clock");
+            add_toggle(&mut out, &mut seen_keys, "clock", "Show clock");
+            add_seg(
+                &mut out,
+                &mut seen_keys,
+                "glass",
+                "Glass",
+                &[("clear", "Clear"), ("frosted", "Frosted"), ("tinted", "Tinted")],
+            );
+            add_seg(
+                &mut out,
+                &mut seen_keys,
+                "clockPos",
+                "Position",
+                &[
+                    ("top", "Top"),
+                    ("topleft", "Top left"),
+                    ("center", "Center"),
+                    ("left", "Bottom left"),
+                    ("right", "Bottom right"),
+                ],
+            );
+            add_slider(&mut out, &mut seen_keys, "clockSize", "Size", 0.3, 1.5);
+            add_slider(&mut out, &mut seen_keys, "refract", "Refraction", 0.0, 2.0);
+            add_toggle(&mut out, &mut seen_keys, "h24", "24-hour time");
+            add_toggle(&mut out, &mut seen_keys, "seconds", "Seconds");
+            add_toggle(&mut out, &mut seen_keys, "date", "Date");
+
+            push_section_label(&mut out, "Audio & Quality");
+            add_seg(
+                &mut out,
+                &mut seen_keys,
+                "quality",
+                "Quality",
+                &[
+                    ("auto", "Auto"),
+                    ("low", "Low"),
+                    ("medium", "Medium"),
+                    ("high", "High"),
+                ],
+            );
+            add_toggle(&mut out, &mut seen_keys, "music", "React to music");
+        }
+    }
+
+    out
 }
 
 fn read_named_json_from_source(path: &Path, filename_lower: &str) -> Option<String> {
@@ -1499,6 +2152,7 @@ pub fn parse_wallpaper_engine_project_props(
                     max: 1.0,
                     step: 1.0,
                     options: Vec::new(),
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
@@ -1532,6 +2186,7 @@ pub fn parse_wallpaper_engine_project_props(
                     max,
                     step,
                     options: Vec::new(),
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
@@ -1555,29 +2210,41 @@ pub fn parse_wallpaper_engine_project_props(
                     max: 0.0,
                     step: 0.0,
                     options: Vec::new(),
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
             "combo" => {
                 let mut options = Vec::new();
+                let mut option_values = Vec::new();
                 let mut raw_vals: Vec<serde_json::Value> = Vec::new();
                 if let Some(arr) = obj.get("options").and_then(|v| v.as_array()) {
                     for opt in arr {
                         if let Some(lbl) = opt.get("label").and_then(|l| l.as_str()) {
+                            let rv = opt.get("value").cloned().unwrap_or(serde_json::Value::Null);
+                            let val_s = match &rv {
+                                serde_json::Value::String(s) => s.clone(),
+                                serde_json::Value::Number(n) => n.to_string(),
+                                serde_json::Value::Bool(b) => b.to_string(),
+                                _ => lbl.to_string(),
+                            };
                             options.push(lbl.to_string());
-                            raw_vals.push(opt.get("value").cloned().unwrap_or(serde_json::Value::Null));
+                            option_values.push(val_s);
+                            raw_vals.push(rv);
                         }
                     }
                 }
                 let def_idx = if let Some(v) = obj.get("value") {
-                    raw_vals.iter().position(|rv| rv == v).unwrap_or(0) as f64
+                    raw_vals.iter().position(|rv| rv == v).unwrap_or(0)
                 } else {
-                    0.0
+                    0
                 };
-                let value = overrides
-                    .get(&key)
+                let def_val = option_values
+                    .get(def_idx)
                     .cloned()
-                    .unwrap_or(PropValue::Number(def_idx));
+                    .map(PropValue::String)
+                    .unwrap_or(PropValue::Number(def_idx as f64));
+                let value = overrides.get(&key).cloned().unwrap_or(def_val);
                 out.push(LivelyPropDef {
                     key,
                     label,
@@ -1587,6 +2254,7 @@ pub fn parse_wallpaper_engine_project_props(
                     max: options.len().saturating_sub(1) as f64,
                     step: 1.0,
                     options,
+                    option_values,
                     folder: String::new(),
                 });
             }
@@ -1609,6 +2277,7 @@ pub fn parse_wallpaper_engine_project_props(
                     max: 0.0,
                     step: 0.0,
                     options: Vec::new(),
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
@@ -1622,6 +2291,7 @@ pub fn parse_wallpaper_engine_project_props(
                     max: 0.0,
                     step: 0.0,
                     options: Vec::new(),
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
@@ -1654,6 +2324,7 @@ pub fn parse_wallpaper_engine_project_props(
                     max: options.len().saturating_sub(1) as f64,
                     step: 1.0,
                     options,
+                    option_values: Vec::new(),
                     folder,
                 });
             }
@@ -1900,6 +2571,7 @@ pub fn parse_lively_properties_json_with_source(
                     max: 0.0,
                     step: 0.0,
                     options: Vec::new(),
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
@@ -1921,6 +2593,7 @@ pub fn parse_lively_properties_json_with_source(
                     max,
                     step,
                     options: Vec::new(),
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
@@ -1939,6 +2612,7 @@ pub fn parse_lively_properties_json_with_source(
                     max: 1.0,
                     step: 1.0,
                     options: Vec::new(),
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
@@ -1966,6 +2640,7 @@ pub fn parse_lively_properties_json_with_source(
                     max: options.len().saturating_sub(1) as f64,
                     step: 1.0,
                     options,
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
@@ -2010,6 +2685,7 @@ pub fn parse_lively_properties_json_with_source(
                     max: options.len().saturating_sub(1) as f64,
                     step: 1.0,
                     options,
+                    option_values: Vec::new(),
                     folder,
                 });
             }
@@ -2032,6 +2708,7 @@ pub fn parse_lively_properties_json_with_source(
                     max: 0.0,
                     step: 0.0,
                     options: Vec::new(),
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
@@ -2054,6 +2731,7 @@ pub fn parse_lively_properties_json_with_source(
                     max: 0.0,
                     step: 0.0,
                     options: Vec::new(),
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
@@ -2072,6 +2750,7 @@ pub fn parse_lively_properties_json_with_source(
                     max: 0.0,
                     step: 0.0,
                     options: Vec::new(),
+                    option_values: Vec::new(),
                     folder: String::new(),
                 });
             }
@@ -2180,9 +2859,19 @@ pub fn extract_zip_preview_bytes(zip_path: &Path) -> Option<Vec<u8>> {
             120
         } else if file_name == "preview.jpg" || file_name == "preview.png" {
             100
-        } else if file_name == "thumbnail.jpg" || file_name == "thumbnail.png" || file_name == "lively_t.jpg" {
+        } else if file_name == "thumbnail.jpg"
+            || file_name == "thumbnails.jpg"
+            || file_name == "thumbnail.png"
+            || file_name == "thumbnails.png"
+            || file_name == "lively_t.jpg"
+        {
             96
-        } else if is_root && (file_name == "preview.gif" || file_name == "original-preview.gif" || file_name == "lively_p.gif") {
+        } else if is_root
+            && (file_name == "preview.gif"
+                || file_name == "previews.gif"
+                || file_name == "original-preview.gif"
+                || file_name == "lively_p.gif")
+        {
             92
         } else if is_root && (file_name == "thumb.png" || file_name == "thumb.jpg") {
             90
@@ -2246,11 +2935,18 @@ pub fn extract_zip_animated_gif_bytes(zip_path: &Path) -> Option<Vec<u8>> {
         let is_root = !norm.contains('/');
         let score = if wanted_preview.as_deref() == Some(file_name) || wanted_preview.as_deref() == Some(lower.as_str()) {
             120
-        } else if is_root && (file_name == "preview.gif" || file_name == "lively_p.gif") {
+        } else if is_root
+            && (file_name == "preview.gif"
+                || file_name == "previews.gif"
+                || file_name == "lively_p.gif")
+        {
             100
         } else if is_root && file_name == "original-preview.gif" {
             95
-        } else if file_name == "preview.gif" || file_name == "lively_p.gif" {
+        } else if file_name == "preview.gif"
+            || file_name == "previews.gif"
+            || file_name == "lively_p.gif"
+        {
             85
         } else if file_name.contains("preview") || file_name.contains("thumb") {
             70
@@ -2447,7 +3143,59 @@ mod tests {
         assert_eq!(props[2].label, "Wave Speed");
         assert_eq!(props[3].key, "style");
         assert_eq!(props[3].options, vec!["Classic".to_string(), "Neon".to_string()]);
-        assert_eq!(props[3].value, PropValue::Number(1.0));
+        assert_eq!(props[3].option_values, vec!["classic".to_string(), "neon".to_string()]);
+        assert_eq!(props[3].value, PropValue::String("neon".into()));
+    }
+
+    #[test]
+    fn parses_desktophut_wallpaper_js_and_engine_js_controls() {
+        let wp_js = r#"
+/* Spider Man — DesktopHut */
+const MOODS = {"ice": {"name": "Ice", "hue": 0}, "symbiote": {"name": "Symbiote", "hue": 1.2}};
+Wallpaper({
+  key: 'dh8.spidey.v1',
+  defaults: {"mood": "symbiote", "a1": 1.2, "parallax": 0.8},
+  ui: [['Mood', [['mood', 'seg', 'Mood', Object.entries(MOODS).map(([k, m]) => [k, m.name])]]], ...[["Rig", [["a1", "range", "Web energy", 0, 2]]], ["Effects", [["parallax", "range", "Depth parallax", 0, 1.5]]]]],
+});
+"#;
+        let eng_js = "const COMMON = { vignette: 0.55, grain: 0.3, clockPos: 'top' };";
+        let props = parse_desktophut_js_props(wp_js, Some(eng_js), &HashMap::new());
+        let mood = props.iter().find(|p| p.key == "mood").expect("mood prop");
+        assert_eq!(mood.kind, LivelyPropKind::Dropdown);
+        assert_eq!(mood.options, vec!["Ice".to_string(), "Symbiote".to_string()]);
+        assert_eq!(mood.option_values, vec!["ice".to_string(), "symbiote".to_string()]);
+        assert_eq!(mood.value, PropValue::String("symbiote".into()));
+        let a1 = props.iter().find(|p| p.key == "a1").expect("a1 prop");
+        assert_eq!(a1.label, "Web energy");
+        assert_eq!(a1.value, PropValue::Number(1.2));
+        assert!(props.iter().any(|p| p.key == "vignette"));
+        assert!(props.iter().any(|p| p.key == "clock"));
+        assert!(props.iter().any(|p| p.key == "clockPos"));
+        assert!(props.iter().any(|p| p.key == "music"));
+    }
+
+    #[test]
+    fn parses_all_sample_desktophut_and_we_zips_when_present() {
+        let dir = PathBuf::from(
+            r"D:\WallpaperEngine\anlayse and learn form these and fix new users import zip or web packages libraryies",
+        );
+        if !dir.is_dir() {
+            return;
+        }
+        let mut zip_count = 0usize;
+        for e in fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("zip")).unwrap_or(false) {
+                zip_count += 1;
+                let fname = p.file_name().unwrap().to_string_lossy();
+                let props = load_lively_properties(&p.display().to_string(), &HashMap::new());
+                // White Oak genuinely has no properties schema; every DesktopHut & WE zip must parse props!
+                if !fname.to_ascii_lowercase().contains("white-oak") {
+                    assert!(!props.is_empty(), "Expected parsed properties for {fname}");
+                }
+            }
+        }
+        assert!(zip_count > 0);
     }
 
     #[test]

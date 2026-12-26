@@ -35,11 +35,15 @@ use tray::{
 };
 use video::{VideoStepResult, VideoWallpaperPlayer};
 use web_helper::WebHelperManager;
-use windows::core::{w, PCWSTR};
+use windows::core::{w, GUID, PCWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
+    GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
+    POWERBROADCAST_SETTING,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -48,10 +52,15 @@ use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, ShowWindow,
-    TranslateMessage, MSG, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_COMMAND, WM_DISPLAYCHANGE,
-    WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, MSG, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, SW_HIDE, SW_SHOWNOACTIVATE,
+    WM_APP, WM_COMMAND, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_POWERBROADCAST,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
+
+const GUID_CONSOLE_DISPLAY_STATE: GUID =
+    GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
 
 const WM_IPC_REQUEST: u32 = WM_APP + 1;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
@@ -89,6 +98,10 @@ struct EngineRuntime {
     occluded_since: Option<Instant>,
     auto_suspended_reason: Option<String>,
     session_locked: bool,
+    display_off: bool,
+    system_sleeping: bool,
+    power_notify: Option<HPOWERNOTIFY>,
+    last_loop_trim: Instant,
     video_grade_dirty: bool,
     video_frames_since_open: u32,
     video_resume_pos_100ns: i64,
@@ -177,9 +190,17 @@ fn main() {
     } else {
         Some(TrayIcon::add(msg_hwnd, config.app_icon))
     };
+    let mut power_notify: Option<HPOWERNOTIFY> = None;
     if !bench_mode {
         unsafe {
             let _ = WTSRegisterSessionNotification(msg_hwnd, NOTIFY_FOR_THIS_SESSION);
+            if let Ok(hn) = RegisterPowerSettingNotification(
+                HANDLE(msg_hwnd.0),
+                &GUID_CONSOLE_DISPLAY_STATE,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            ) {
+                power_notify = Some(hn);
+            }
         }
     }
 
@@ -201,6 +222,10 @@ fn main() {
         occluded_since: None,
         auto_suspended_reason: None,
         session_locked: false,
+        display_off: false,
+        system_sleeping: false,
+        power_notify,
+        last_loop_trim: Instant::now(),
         video_grade_dirty: true,
         video_frames_since_open: 0,
         video_resume_pos_100ns: 0,
@@ -245,6 +270,9 @@ fn main() {
             unsafe {
                 let _ = KillTimer(rt.msg_hwnd, TIMER_RENDER);
                 let _ = KillTimer(rt.msg_hwnd, TIMER_HOUSEKEEPING);
+                if let Some(hn) = rt.power_notify.take() {
+                    let _ = UnregisterPowerSettingNotification(hn);
+                }
                 let _ = WTSUnRegisterSessionNotification(rt.msg_hwnd);
                 let _ = DestroyWindow(rt.wallpaper_hwnd);
                 let _ = DestroyWindow(rt.msg_hwnd);
@@ -349,7 +377,29 @@ impl EngineRuntime {
     fn is_effectively_paused(&self) -> bool {
         self.config.engine_paused
             || self.auto_suspended_reason.is_some()
+            || self.display_off
+            || self.system_sleeping
             || (self.session_locked && self.config.suspension.pause_on_session_lock)
+    }
+
+    fn enter_power_save(&mut self) {
+        self.audio = None;
+        unsafe {
+            let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
+        }
+        self.web_helper.suspend();
+        if let Some(v) = &self.video {
+            self.video_resume_pos_100ns = v.last_pos_100ns;
+            self.video_resume_path = v.path.clone();
+        }
+        self.video = None;
+        if self.system_sleeping {
+            self.d3d = None;
+        } else if let Some(d3d) = &mut self.d3d {
+            d3d.clear_video_texture();
+            d3d.trim_gpu();
+        }
+        trim_working_set();
     }
 
     fn sync_tray_visibility(&mut self) {
@@ -717,6 +767,11 @@ impl EngineRuntime {
             if video.looped_this_tick {
                 if let Some(a) = &self.audio {
                     a.seek_100ns(0);
+                }
+                if self.last_loop_trim.elapsed().as_secs() >= 4 {
+                    d3d.trim_gpu();
+                    trim_working_set();
+                    self.last_loop_trim = Instant::now();
                 }
             }
             match step_res {
@@ -1540,7 +1595,46 @@ unsafe extern "system" fn engine_msg_wnd_proc(
         WM_POWERBROADCAST => {
             RUNTIME.with(|c| {
                 if let Some(rt) = c.borrow_mut().as_mut() {
-                    rt.housekeeping_tick();
+                    let ev = wparam.0 as u32;
+                    match ev {
+                        PBT_APMSUSPEND => {
+                            rt.system_sleeping = true;
+                            rt.enter_power_save();
+                        }
+                        PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+                            rt.system_sleeping = false;
+                            rt.display_off = false;
+                            rt.apply_active_state();
+                        }
+                        PBT_POWERSETTINGCHANGE => {
+                            if lparam.0 != 0 {
+                                let pbs = &*(lparam.0 as *const POWERBROADCAST_SETTING);
+                                if pbs.PowerSetting == GUID_CONSOLE_DISPLAY_STATE
+                                    && pbs.DataLength >= 1
+                                {
+                                    let data = std::slice::from_raw_parts(
+                                        pbs.Data.as_ptr(),
+                                        pbs.DataLength as usize,
+                                    );
+                                    let state = if data.len() >= 4 {
+                                        u32::from_ne_bytes([data[0], data[1], data[2], data[3]])
+                                    } else {
+                                        data[0] as u32
+                                    };
+                                    let is_off = state == 0;
+                                    if rt.display_off != is_off {
+                                        rt.display_off = is_off;
+                                        if is_off {
+                                            rt.enter_power_save();
+                                        } else {
+                                            rt.apply_active_state();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => rt.housekeeping_tick(),
+                    }
                 }
             });
             LRESULT(1)

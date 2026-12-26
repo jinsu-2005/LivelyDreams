@@ -45,10 +45,13 @@ pub struct VideoWallpaperPlayer {
     pub is_p010: bool,
     pub last_pos_100ns: i64,
     pub looped_this_tick: bool,
+    pub loop_count: u32,
     last_frame_time: std::time::Instant,
     accum_sec: f32,
     src_frame_accum: f32,
 }
+
+const MAX_DECODE_PX_PER_SEC: f32 = 360_000_000.0;
 
 unsafe fn open_configured_reader(
     path_wide: &[u16],
@@ -250,6 +253,7 @@ impl VideoWallpaperPlayer {
                 is_p010,
                 last_pos_100ns: 0,
                 looped_this_tick: false,
+                loop_count: 0,
                 last_frame_time: std::time::Instant::now(),
                 accum_sec: 0.0,
                 src_frame_accum: 0.0,
@@ -342,16 +346,23 @@ impl VideoWallpaperPlayer {
         }
     }
 
+    fn budgeted_src_fps(&self) -> f32 {
+        let px = (self.active_width.max(1) as f32) * (self.active_height.max(1) as f32);
+        let max_decode_fps = (MAX_DECODE_PX_PER_SEC / px).clamp(15.0, 240.0);
+        (self.source_fps * self.speed).min(max_decode_fps).clamp(1.0, 240.0)
+    }
+
     pub fn render_interval_ms(&self, max_fps: u32) -> u32 {
-        let target_fps = (self.source_fps * self.speed)
+        let target_fps = self
+            .budgeted_src_fps()
             .min(max_fps.max(1) as f32)
             .clamp(4.0, 60.0);
         ((1000.0 / target_fps).floor() as u32).clamp(16, 250)
     }
 
     /// Reads and presents/uploads the next DXVA NV12 frame according to `max_fps` & `speed`.
-    /// Uses fractional source-frame accumulation so every speed (`0.25x..2.0x`) plays smoothly
-    /// at authentic speed without integer rounding quantization or GPU spin!
+    /// Uses fractional source-frame accumulation with a resolution-aware pixel decode budget
+    /// so even 4K at `8x` never saturates the hardware decoder or bloats DXVA surface pools.
     pub fn step_frame(
         &mut self,
         d3d: &mut D3dWallpaperRenderer,
@@ -369,7 +380,8 @@ impl VideoWallpaperPlayer {
         let dt = now.duration_since(self.last_frame_time).as_secs_f32().min(0.25);
         self.last_frame_time = now;
 
-        let effective_src_fps = (self.source_fps * self.speed).clamp(1.0, 480.0);
+        let pixels_per_frame = (self.active_width.max(1) as u64) * (self.active_height.max(1) as u64);
+        let effective_src_fps = self.budgeted_src_fps();
         let present_fps = effective_src_fps.min(max_fps.max(1) as f32).clamp(1.0, 60.0);
         let frame_interval = 1.0 / present_fps;
 
@@ -380,8 +392,9 @@ impl VideoWallpaperPlayer {
             if self.accum_sec < frame_interval || self.src_frame_accum < 1.0 {
                 return VideoStepResult::Skipped;
             }
-            frames_to_advance = (self.src_frame_accum.floor() as u32).clamp(1, 12);
-            self.src_frame_accum = (self.src_frame_accum - frames_to_advance as f32).clamp(0.0, 2.0);
+            let max_advance = if pixels_per_frame > 2_500_000 { 2 } else { 6 };
+            frames_to_advance = (self.src_frame_accum.floor() as u32).clamp(1, max_advance);
+            self.src_frame_accum = (self.src_frame_accum - frames_to_advance as f32).clamp(0.0, 1.0);
             self.accum_sec = (self.accum_sec - frame_interval).clamp(0.0, frame_interval * 0.5);
         }
 
@@ -418,10 +431,15 @@ impl VideoWallpaperPlayer {
                 }
 
                 if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                    // Release held DXVA surface and flush MF pool before rewinding so rapid
+                    // looping at high speed never allocates duplicate 4K buffer pools.
+                    latest_sample = None;
+                    let _ = self.reader.Flush(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32);
                     let zero = PROPVARIANT::from(0i64);
                     let _ = self.reader.SetCurrentPosition(&GUID::zeroed(), &zero);
                     self.last_pos_100ns = 0;
                     self.looped_this_tick = true;
+                    self.loop_count = self.loop_count.wrapping_add(1);
                     continue;
                 }
 
@@ -429,11 +447,14 @@ impl VideoWallpaperPlayer {
                     if ts_100ns > 0 {
                         self.last_pos_100ns = ts_100ns;
                     }
-                    latest_sample = Some(s);
                     decoded_count += 1;
                     if decoded_count >= frames_to_advance {
+                        latest_sample = Some(s);
                         break;
                     }
+                    // Drop intermediate skipped frame immediately so its DXVA surface returns
+                    // to the decoder pool before the next ReadSample call.
+                    drop(s);
                 }
             }
 

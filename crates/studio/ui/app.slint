@@ -112,6 +112,8 @@ export struct UiDiscoverWallpaper {
     is-installed: bool,
     is-bundled: bool,
     is-downloading: bool,
+    is-previewing: bool,
+    has-preview: bool,
     progress: float,
     has-thumb: bool,
     thumbnail: image,
@@ -323,6 +325,112 @@ component ActionButton inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+component DiscoverWallpaperCard inherits Rectangle {
+    in property <UiDiscoverWallpaper> item;
+    callback hovered-changed(bool);
+    callback action-clicked();
+
+    property <bool> is-hov: card-ta.has-hover;
+    changed is-hov => {
+        root.hovered-changed(self.is-hov);
+    }
+
+    horizontal-stretch: 1;
+    preferred-width: 1px;
+    height: 204px;
+    border-radius: 12px;
+    background: Theme.bg-surface;
+    border-width: root.is-hov || item.is-previewing ? 1.5px : 1px;
+    border-color: root.is-hov || item.is-previewing ? Theme.accent-border : Theme.border;
+    clip: true;
+
+    card-ta := TouchArea {
+        width: 100%;
+        height: 100%;
+    }
+
+    VerticalLayout {
+        Rectangle {
+            height: 132px;
+            background: @linear-gradient(135deg, item.accent.darker(0.62) 0%, item.accent.darker(0.18) 65%, Theme.bg-elevated 100%);
+            clip: true;
+            if item.has-thumb: Image {
+                source: item.thumbnail;
+                width: 100%;
+                height: 100%;
+                image-fit: cover;
+            }
+            Rectangle {
+                width: 100%; height: 42px; y: 0px;
+                background: @linear-gradient(180deg, #050810a8 0%, #05081000 100%);
+            }
+            HorizontalLayout {
+                padding: 9px;
+                alignment: space-between;
+                y: 0px;
+                height: 40px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        height: 22px;
+                        border-radius: 11px;
+                        background: #080d18d4;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px;
+                            Text { text: item.kind-label; color: #F8FAFC; font-size: 9.5px; font-weight: 700; vertical-alignment: center; }
+                        }
+                    }
+                    if item.is-previewing: Rectangle {
+                        height: 22px;
+                        border-radius: 11px;
+                        background: #080d18dc;
+                        border-width: 1px;
+                        border-color: Theme.accent-border;
+                        HorizontalLayout {
+                            padding-left: 7px; padding-right: 8px; spacing: 4px;
+                            Rectangle { width: 6px; height: 6px; y: 8px; border-radius: 3px; background: Theme.accent-ui; }
+                            Text { text: "LIVE"; color: Theme.accent-ui; font-size: 9px; font-weight: 700; vertical-alignment: center; }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 22px;
+                    border-radius: 11px;
+                    background: #080d18d4;
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px;
+                        Text { text: item.license; color: #CBD5E1; font-size: 9.5px; font-weight: 600; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1; min-width: 0px; spacing: 1px;
+                    Text { text: item.title; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; }
+                    Text { text: item.author + " · " + item.resolution + " · " + item.size-label; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
+                }
+                ActionButton {
+                    y: 2px;
+                    label: item.is-downloading ? (round(item.progress * 100) + "%") : (item.is-installed ? "Apply" : (item.is-bundled ? "Apply" : "Download"));
+                    primary: !item.is-installed && !item.is-downloading;
+                    active-outline: item.is-installed;
+                    clicked => { root.action-clicked(); }
+                }
+            }
+            if item.is-downloading: Rectangle {
+                height: 4px; border-radius: 2px; background: Theme.bg-elevated;
+                Rectangle { width: parent.width * clamp(item.progress, 0.05, 1.0); height: 100%; border-radius: 2px; background: Theme.accent-ui; }
+            }
+        }
     }
 }
 
@@ -1390,10 +1498,14 @@ export component AppWindow inherits Window {
     in-out property <int> cust-fps-index: 0;
     in-out property <bool> cust-has-audio: false;
     in-out property <bool> cust-mute: true;
+    in-out property <bool> cust-can-optimize-hd: false;
+    in-out property <bool> cust-optimizing-hd: false;
     in-out property <[UiLivelyProp]> lively-props: [];
 
     // Import & Native Video Optimizer/Trim Modal
     in-out property <bool> import-modal-open: false;
+    in-out property <bool> import-help-open: false;
+    in-out property <bool> import-help-hover: false;
     in-out property <string> import-source-path: "";
     in-out property <string> import-source-name: "";
     in-out property <string> import-source-meta: "";
@@ -1473,6 +1585,7 @@ export component AppWindow inherits Window {
     callback install-discover-theme(string);
     callback download-discover-wallpaper(string);
     callback apply-bundled-discover-wallpaper(string);
+    callback hover-discover-wallpaper(string);
     callback dismiss-toast();
     callback set-toast-hovered(bool);
     callback cycle-active-monitor();
@@ -1492,6 +1605,8 @@ export component AppWindow inherits Window {
     callback update-cust-settings(int, int, int, int, int, float, int, int, int, bool);
     callback cust-slider-released();
     callback reset-cust-settings();
+    callback optimize-cust-video-1080p();
+    callback open-schedule-wp-picker(bool, length, length, length, length);
     callback update-lively-prop-num(string, float);
     callback update-lively-prop-bool(string, bool);
     callback update-lively-prop-color(string, string);
@@ -2527,250 +2642,46 @@ export component AppWindow inherits Window {
                         for row in root.discover-wallpaper-rows: HorizontalLayout {
                             spacing: 12px;
 
-                            if row.has-0: Rectangle {
-                                horizontal-stretch: 1;
-                                preferred-width: 1px;
-                                height: 196px;
-                                border-radius: 12px;
-                                background: Theme.bg-surface;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                clip: true;
-                                VerticalLayout {
-                                    Rectangle {
-                                        height: 124px;
-                                        background: @linear-gradient(135deg, row.w-0.accent.darker(0.62) 0%, row.w-0.accent.darker(0.18) 65%, Theme.bg-elevated 100%);
-                                        clip: true;
-                                        if row.w-0.has-thumb: Image {
-                                            source: row.w-0.thumbnail;
-                                            width: 100%;
-                                            height: 100%;
-                                            image-fit: cover;
-                                        }
-                                        Rectangle {
-                                            width: 100%; height: 42px; y: 0px;
-                                            background: @linear-gradient(180deg, #050810a8 0%, #05081000 100%);
-                                        }
-                                        HorizontalLayout {
-                                            padding: 9px;
-                                            alignment: space-between;
-                                            y: 0px;
-                                            height: 40px;
-                                            Rectangle {
-                                                height: 22px;
-                                                border-radius: 11px;
-                                                background: #080d18d4;
-                                                HorizontalLayout {
-                                                    padding-left: 8px; padding-right: 8px;
-                                                    Text { text: row.w-0.kind-label; color: #F8FAFC; font-size: 9.5px; font-weight: 700; vertical-alignment: center; }
-                                                }
-                                            }
-                                            Rectangle {
-                                                height: 22px;
-                                                border-radius: 11px;
-                                                background: #080d18d4;
-                                                HorizontalLayout {
-                                                    padding-left: 8px; padding-right: 8px;
-                                                    Text { text: row.w-0.license; color: #CBD5E1; font-size: 9.5px; font-weight: 600; vertical-alignment: center; }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        padding: 10px;
-                                        spacing: 6px;
-                                        HorizontalLayout {
-                                            alignment: space-between;
-                                            spacing: 8px;
-                                            VerticalLayout {
-                                                horizontal-stretch: 1; min-width: 0px; spacing: 1px;
-                                                Text { text: row.w-0.title; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; }
-                                                Text { text: row.w-0.author + " · " + row.w-0.resolution + " · " + row.w-0.size-label; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
-                                            }
-                                            ActionButton {
-                                                y: 2px;
-                                                label: row.w-0.is-downloading ? (round(row.w-0.progress * 100) + "%") : (row.w-0.is-installed ? "Apply" : (row.w-0.is-bundled ? "Apply" : "Download"));
-                                                primary: !row.w-0.is-installed && !row.w-0.is-downloading;
-                                                active-outline: row.w-0.is-installed;
-                                                clicked => {
-                                                    if (row.w-0.is-bundled || row.w-0.is-installed) {
-                                                        root.apply-bundled-discover-wallpaper(row.w-0.id);
-                                                    } else if (!row.w-0.is-downloading) {
-                                                        root.download-discover-wallpaper(row.w-0.id);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        if row.w-0.is-downloading: Rectangle {
-                                            height: 4px; border-radius: 2px; background: Theme.bg-elevated;
-                                            Rectangle { width: parent.width * clamp(row.w-0.progress, 0.05, 1.0); height: 100%; border-radius: 2px; background: Theme.accent-ui; }
-                                        }
+                            if row.has-0: DiscoverWallpaperCard {
+                                item: row.w-0;
+                                hovered-changed(h) => {
+                                    root.hover-discover-wallpaper(h ? row.w-0.id : "");
+                                }
+                                action-clicked => {
+                                    if (row.w-0.is-bundled || row.w-0.is-installed) {
+                                        root.apply-bundled-discover-wallpaper(row.w-0.id);
+                                    } else if (!row.w-0.is-downloading) {
+                                        root.download-discover-wallpaper(row.w-0.id);
                                     }
                                 }
                             }
                             if !row.has-0: Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
 
-                            if row.has-1: Rectangle {
-                                horizontal-stretch: 1;
-                                preferred-width: 1px;
-                                height: 196px;
-                                border-radius: 12px;
-                                background: Theme.bg-surface;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                clip: true;
-                                VerticalLayout {
-                                    Rectangle {
-                                        height: 124px;
-                                        background: @linear-gradient(135deg, row.w-1.accent.darker(0.62) 0%, row.w-1.accent.darker(0.18) 65%, Theme.bg-elevated 100%);
-                                        clip: true;
-                                        if row.w-1.has-thumb: Image {
-                                            source: row.w-1.thumbnail;
-                                            width: 100%;
-                                            height: 100%;
-                                            image-fit: cover;
-                                        }
-                                        Rectangle {
-                                            width: 100%; height: 42px; y: 0px;
-                                            background: @linear-gradient(180deg, #050810a8 0%, #05081000 100%);
-                                        }
-                                        HorizontalLayout {
-                                            padding: 9px;
-                                            alignment: space-between;
-                                            y: 0px;
-                                            height: 40px;
-                                            Rectangle {
-                                                height: 22px;
-                                                border-radius: 11px;
-                                                background: #080d18d4;
-                                                HorizontalLayout {
-                                                    padding-left: 8px; padding-right: 8px;
-                                                    Text { text: row.w-1.kind-label; color: #F8FAFC; font-size: 9.5px; font-weight: 700; vertical-alignment: center; }
-                                                }
-                                            }
-                                            Rectangle {
-                                                height: 22px;
-                                                border-radius: 11px;
-                                                background: #080d18d4;
-                                                HorizontalLayout {
-                                                    padding-left: 8px; padding-right: 8px;
-                                                    Text { text: row.w-1.license; color: #CBD5E1; font-size: 9.5px; font-weight: 600; vertical-alignment: center; }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        padding: 10px;
-                                        spacing: 6px;
-                                        HorizontalLayout {
-                                            alignment: space-between;
-                                            spacing: 8px;
-                                            VerticalLayout {
-                                                horizontal-stretch: 1; min-width: 0px; spacing: 1px;
-                                                Text { text: row.w-1.title; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; }
-                                                Text { text: row.w-1.author + " · " + row.w-1.resolution + " · " + row.w-1.size-label; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
-                                            }
-                                            ActionButton {
-                                                y: 2px;
-                                                label: row.w-1.is-downloading ? (round(row.w-1.progress * 100) + "%") : (row.w-1.is-installed ? "Apply" : (row.w-1.is-bundled ? "Apply" : "Download"));
-                                                primary: !row.w-1.is-installed && !row.w-1.is-downloading;
-                                                active-outline: row.w-1.is-installed;
-                                                clicked => {
-                                                    if (row.w-1.is-bundled || row.w-1.is-installed) {
-                                                        root.apply-bundled-discover-wallpaper(row.w-1.id);
-                                                    } else if (!row.w-1.is-downloading) {
-                                                        root.download-discover-wallpaper(row.w-1.id);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        if row.w-1.is-downloading: Rectangle {
-                                            height: 4px; border-radius: 2px; background: Theme.bg-elevated;
-                                            Rectangle { width: parent.width * clamp(row.w-1.progress, 0.05, 1.0); height: 100%; border-radius: 2px; background: Theme.accent-ui; }
-                                        }
+                            if row.has-1: DiscoverWallpaperCard {
+                                item: row.w-1;
+                                hovered-changed(h) => {
+                                    root.hover-discover-wallpaper(h ? row.w-1.id : "");
+                                }
+                                action-clicked => {
+                                    if (row.w-1.is-bundled || row.w-1.is-installed) {
+                                        root.apply-bundled-discover-wallpaper(row.w-1.id);
+                                    } else if (!row.w-1.is-downloading) {
+                                        root.download-discover-wallpaper(row.w-1.id);
                                     }
                                 }
                             }
                             if !row.has-1: Rectangle { horizontal-stretch: 1; preferred-width: 1px; }
 
-                            if row.has-2: Rectangle {
-                                horizontal-stretch: 1;
-                                preferred-width: 1px;
-                                height: 196px;
-                                border-radius: 12px;
-                                background: Theme.bg-surface;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                clip: true;
-                                VerticalLayout {
-                                    Rectangle {
-                                        height: 124px;
-                                        background: @linear-gradient(135deg, row.w-2.accent.darker(0.62) 0%, row.w-2.accent.darker(0.18) 65%, Theme.bg-elevated 100%);
-                                        clip: true;
-                                        if row.w-2.has-thumb: Image {
-                                            source: row.w-2.thumbnail;
-                                            width: 100%;
-                                            height: 100%;
-                                            image-fit: cover;
-                                        }
-                                        Rectangle {
-                                            width: 100%; height: 42px; y: 0px;
-                                            background: @linear-gradient(180deg, #050810a8 0%, #05081000 100%);
-                                        }
-                                        HorizontalLayout {
-                                            padding: 9px;
-                                            alignment: space-between;
-                                            y: 0px;
-                                            height: 40px;
-                                            Rectangle {
-                                                height: 22px;
-                                                border-radius: 11px;
-                                                background: #080d18d4;
-                                                HorizontalLayout {
-                                                    padding-left: 8px; padding-right: 8px;
-                                                    Text { text: row.w-2.kind-label; color: #F8FAFC; font-size: 9.5px; font-weight: 700; vertical-alignment: center; }
-                                                }
-                                            }
-                                            Rectangle {
-                                                height: 22px;
-                                                border-radius: 11px;
-                                                background: #080d18d4;
-                                                HorizontalLayout {
-                                                    padding-left: 8px; padding-right: 8px;
-                                                    Text { text: row.w-2.license; color: #CBD5E1; font-size: 9.5px; font-weight: 600; vertical-alignment: center; }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        padding: 10px;
-                                        spacing: 6px;
-                                        HorizontalLayout {
-                                            alignment: space-between;
-                                            spacing: 8px;
-                                            VerticalLayout {
-                                                horizontal-stretch: 1; min-width: 0px; spacing: 1px;
-                                                Text { text: row.w-2.title; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; }
-                                                Text { text: row.w-2.author + " · " + row.w-2.resolution + " · " + row.w-2.size-label; color: Theme.text-muted; font-size: 10.5px; overflow: elide; }
-                                            }
-                                            ActionButton {
-                                                y: 2px;
-                                                label: row.w-2.is-downloading ? (round(row.w-2.progress * 100) + "%") : (row.w-2.is-installed ? "Apply" : (row.w-2.is-bundled ? "Apply" : "Download"));
-                                                primary: !row.w-2.is-installed && !row.w-2.is-downloading;
-                                                active-outline: row.w-2.is-installed;
-                                                clicked => {
-                                                    if (row.w-2.is-bundled || row.w-2.is-installed) {
-                                                        root.apply-bundled-discover-wallpaper(row.w-2.id);
-                                                    } else if (!row.w-2.is-downloading) {
-                                                        root.download-discover-wallpaper(row.w-2.id);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        if row.w-2.is-downloading: Rectangle {
-                                            height: 4px; border-radius: 2px; background: Theme.bg-elevated;
-                                            Rectangle { width: parent.width * clamp(row.w-2.progress, 0.05, 1.0); height: 100%; border-radius: 2px; background: Theme.accent-ui; }
-                                        }
+                            if row.has-2: DiscoverWallpaperCard {
+                                item: row.w-2;
+                                hovered-changed(h) => {
+                                    root.hover-discover-wallpaper(h ? row.w-2.id : "");
+                                }
+                                action-clicked => {
+                                    if (row.w-2.is-bundled || row.w-2.is-installed) {
+                                        root.apply-bundled-discover-wallpaper(row.w-2.id);
+                                    } else if (!row.w-2.is-downloading) {
+                                        root.download-discover-wallpaper(row.w-2.id);
                                     }
                                 }
                             }
@@ -3136,36 +3047,27 @@ export component AppWindow inherits Window {
                             }
 
                             SettingCard {
-                                label: "Switch App Theme Automatically";
-                                icon-path: "M12 2a10 10 0 1 0 0 20 2 2 0 0 0 2-2v-1a2 2 0 0 1 2-2h1a5 5 0 0 0 5-5A10 10 0 0 0 12 2z";
-                                ToggleSwitch {
-                                    checked <=> root.schedule-switch-theme;
-                                    toggled(v) => { root.toggle-schedule-switch-theme(v); }
-                                }
-                            }
-
-                            if root.schedule-switch-theme: SettingCard {
-                                label: "Day Theme";
+                                label: "Day Wallpaper";
+                                icon-path: "M12 3v2m0 14v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M3 12h2m14 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41 M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z";
                                 FluentDropdown {
-                                    value-label: root.schedule-day-theme-label;
-                                    is-open: root.picker-open && root.picker-target == "schedule-day-theme";
+                                    value-label: root.schedule-day-wp-label;
+                                    min-w: 220px;
+                                    is-open: root.picker-open && root.picker-target == "schedule-day-wp";
                                     open-picker(ax, ay, aw, ah) => {
-                                        root.open-dropdown-at("schedule-day-theme", "Day Theme", [
-                                            "Clean Light", "True Dark", "Midnight Blue", "Nord Frost", "Emerald Slate"
-                                        ], 0, ax, ay, aw, ah);
+                                        root.open-schedule-wp-picker(true, ax, ay, aw, ah);
                                     }
                                 }
                             }
 
-                            if root.schedule-switch-theme: SettingCard {
-                                label: "Night Theme";
+                            SettingCard {
+                                label: "Night Wallpaper";
+                                icon-path: "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z";
                                 FluentDropdown {
-                                    value-label: root.schedule-night-theme-label;
-                                    is-open: root.picker-open && root.picker-target == "schedule-night-theme";
+                                    value-label: root.schedule-night-wp-label;
+                                    min-w: 220px;
+                                    is-open: root.picker-open && root.picker-target == "schedule-night-wp";
                                     open-picker(ax, ay, aw, ah) => {
-                                        root.open-dropdown-at("schedule-night-theme", "Night Theme", [
-                                            "True Dark", "OLED Pitch Black", "Midnight Blue", "Nord Frost", "Synthwave Neon", "Emerald Slate"
-                                        ], 0, ax, ay, aw, ah);
+                                        root.open-schedule-wp-picker(false, ax, ay, aw, ah);
                                     }
                                 }
                             }
@@ -3863,6 +3765,33 @@ export component AppWindow inherits Window {
                                 }
                             }
 
+                            if !root.cust-is-web && root.cust-can-optimize-hd: Rectangle {
+                                border-radius: 9px;
+                                background: Theme.accent-soft;
+                                border-width: 1px;
+                                border-color: Theme.accent-border;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 10px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    alignment: space-between;
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 1px;
+                                        alignment: center;
+                                        Text { text: "High-Res Video (Cut GPU & RAM)"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                                        Text { text: "Downscale cleanly to 1080p 30 FPS H.264"; color: Theme.text-secondary; font-size: 10.5px; }
+                                    }
+                                    ActionButton {
+                                        label: root.cust-optimizing-hd ? "Optimizing..." : "Optimize 1080p";
+                                        primary: true;
+                                        clicked => { if (!root.cust-optimizing-hd) { root.optimize-cust-video-1080p(); } }
+                                    }
+                                }
+                            }
+
                             if root.cust-has-audio: HorizontalLayout {
                                 alignment: space-between;
                                 Text { text: "Mute Audio"; color: Theme.text-primary; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
@@ -4132,10 +4061,55 @@ export component AppWindow inherits Window {
 
                 HorizontalLayout {
                     alignment: space-between;
-                    Text { text: "Import Wallpaper"; color: Theme.text-primary; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Import Wallpaper"; color: Theme.text-primary; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            y: 2px;
+                            border-radius: 12px;
+                            background: root.import-help-open || root.import-help-hover ? Theme.accent-soft : Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: root.import-help-open || root.import-help-hover ? Theme.accent-border : Theme.border-strong;
+                            Text {
+                                text: "?";
+                                color: root.import-help-open || root.import-help-hover ? Theme.accent-ui : Theme.text-secondary;
+                                font-size: 12px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            import-help-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => { root.import-help-hover = self.has-hover; }
+                                clicked => { root.import-help-open = !root.import-help-open; }
+                            }
+                        }
+                    }
                     if !root.import-busy: IconButton {
                         path-data: "M18 6L6 18M6 6l12 12";
-                        clicked => { root.import-modal-open = false; }
+                        clicked => {
+                            root.import-help-open = false;
+                            root.import-help-hover = false;
+                            root.import-modal-open = false;
+                        }
+                    }
+                }
+
+                if root.import-help-open || root.import-help-hover: Rectangle {
+                    border-radius: 10px;
+                    background: Theme.accent-soft;
+                    border-width: 1px;
+                    border-color: Theme.accent-border;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        Text { text: "Supported Formats & How Import Works"; color: Theme.accent-ui; font-size: 11.5px; font-weight: 700; }
+                        Text { text: "• Videos: .mp4, .webm, .mkv, .mov (DXVA hardware decoded)"; color: Theme.text-primary; font-size: 11px; wrap: word-wrap; }
+                        Text { text: "• Images & GIFs: .gif, .png, .jpg, .webp"; color: Theme.text-primary; font-size: 11px; wrap: word-wrap; }
+                        Text { text: "• Web & Interactive: .zip packages (DesktopHut, Lively, Wallpaper Engine), .html files, or Web/Video folders"; color: Theme.text-primary; font-size: 11px; wrap: word-wrap; }
+                        Text { text: "Files are copied losslessly into your Managed Library with auto-detected settings and live previews."; color: Theme.text-secondary; font-size: 10.5px; wrap: word-wrap; }
                     }
                 }
 
@@ -4199,7 +4173,10 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     if !root.import-busy: ActionButton {
                         label: "Cancel";
-                        clicked => { root.import-modal-open = false; }
+                        clicked => {
+                            root.import-help-open = false;
+                            root.import-modal-open = false;
+                        }
                     }
                     if root.import-source-path != "" && !root.import-busy: ActionButton {
                         label: "Import to Library";
@@ -4597,6 +4574,7 @@ export component AppWindow inherits Window {
 
     // ==================== GLOBAL TOP-LAYER CLAMPED TOOLTIP OVERLAY ====================
     if root.tooltip-visible && root.tooltip-text != "": Rectangle {
+        width: self.preferred-width;
         x: clamp(root.tooltip-x - self.width / 2, 12px, max(12px, parent.width - self.width - 12px));
         y: min(root.tooltip-y, max(12px, parent.height - self.height - 12px));
         height: 26px;
