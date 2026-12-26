@@ -149,9 +149,31 @@ pub fn stable_id_for_path(path: &Path) -> String {
     format!("wp-{hash:016x}")
 }
 
-/// Generates a clean slug + hash folder under `%LOCALAPPDATA%\LivelyDreams\Library\<slug>-<hash>\`.
-pub fn create_managed_package_dir(title: &str) -> io::Result<(String, PathBuf)> {
-    let slug: String = title
+/// Sanitizes a human-readable wallpaper title into a safe Windows folder name.
+pub fn sanitize_folder_name(title: &str) -> String {
+    let filtered: String = title
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches(|c: char| c == ' ' || c == '.');
+    let mut safe: String = trimmed.chars().take(60).collect();
+    safe = safe.trim_matches(|c: char| c == ' ' || c == '.').to_string();
+    if safe.is_empty() {
+        "Wallpaper".to_string()
+    } else {
+        safe
+    }
+}
+
+fn slugify_folder_id(folder_name: &str) -> String {
+    let slug: String = folder_name
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() {
@@ -163,29 +185,72 @@ pub fn create_managed_package_dir(title: &str) -> io::Result<(String, PathBuf)> 
         .collect::<String>()
         .split('-')
         .filter(|s| !s.is_empty())
-        .take(4)
         .collect::<Vec<_>>()
         .join("-");
-    let slug = if slug.is_empty() {
+    if slug.is_empty() {
         "wallpaper".to_string()
     } else {
         slug
-    };
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(1);
-    let short_hash = format!("{:08x}", (ts ^ 0x9e37_79b9_7f4a_7c15) as u32);
-    let id = format!("pkg-{slug}-{short_hash}");
-    let dir = library_dir().join(&id);
+    }
+}
+
+/// Generates a clean human-readable folder under `<LibraryDir>\<Title>\` (deduplicating with
+/// ` (2)`, ` (3)`, etc. on collision) and returns `(clean_slug_id, dir_path)`.
+pub fn create_managed_package_dir(title: &str) -> io::Result<(String, PathBuf)> {
+    let lib = library_dir();
+    fs::create_dir_all(&lib)?;
+    let base = sanitize_folder_name(title);
+
+    let mut chosen_name = base.clone();
+    let mut suffix = 2u32;
+    while lib.join(&chosen_name).exists() {
+        chosen_name = format!("{base} ({suffix})");
+        suffix += 1;
+    }
+
+    let id = slugify_folder_id(&chosen_name);
+    let dir = lib.join(&chosen_name);
     fs::create_dir_all(&dir)?;
     Ok((id, dir))
+}
+
+/// Resolves the package folder containing `manifest.json` or `LivelyInfo.json` for a wallpaper `source`.
+pub fn package_dir_for_source(source: &str) -> Option<PathBuf> {
+    let p = Path::new(source);
+    if p.is_dir() && (p.join("manifest.json").is_file() || p.join("LivelyInfo.json").is_file()) {
+        return Some(p.to_path_buf());
+    }
+    if p.is_file() {
+        if let Some(parent) = p.parent() {
+            if parent.join("manifest.json").is_file() || parent.join("LivelyInfo.json").is_file() {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    None
 }
 
 pub fn save_wallpaper_manifest(dir: &Path, manifest: &ManagedWallpaperManifest) -> io::Result<()> {
     let json = serde_json::to_string_pretty(manifest)
         .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
     fs::write(dir.join("manifest.json"), json)
+}
+
+pub fn save_wallpaper_settings_at_dir(
+    dir: &Path,
+    settings: &WallpaperCustomSettings,
+) -> io::Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    fs::write(dir.join("settings.json"), json)
+}
+
+pub fn load_wallpaper_settings_at_dir(dir: &Path) -> Option<WallpaperCustomSettings> {
+    let raw = fs::read_to_string(dir.join("settings.json")).ok()?;
+    serde_json::from_str(&raw).ok()
 }
 
 pub fn wallpaper_settings_file_path(wallpaper_id: &str) -> PathBuf {
@@ -197,26 +262,28 @@ pub fn save_wallpaper_settings_file(
     settings: &WallpaperCustomSettings,
 ) -> io::Result<()> {
     let dir = library_dir().join(wallpaper_id);
-    // Only write loose settings.json when the package folder already exists (managed or cached)
-    if !dir.is_dir() {
-        return Ok(());
-    }
-    let json = serde_json::to_string_pretty(settings)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
-    fs::write(dir.join("settings.json"), json)
+    save_wallpaper_settings_at_dir(&dir, settings)
 }
 
 pub fn load_wallpaper_settings_file(wallpaper_id: &str) -> Option<WallpaperCustomSettings> {
-    let raw = fs::read_to_string(wallpaper_settings_file_path(wallpaper_id)).ok()?;
-    serde_json::from_str(&raw).ok()
+    load_wallpaper_settings_at_dir(&library_dir().join(wallpaper_id))
 }
 
 /// Removes a managed wallpaper package + all its caches (`WebCache`, `VideoCache`, `ThumbCache`).
 pub fn delete_managed_wallpaper(entry: &WallpaperEntry) {
     if entry.managed {
-        let pkg_dir = library_dir().join(&entry.id);
-        if pkg_dir.is_dir() {
-            let _ = fs::remove_dir_all(&pkg_dir);
+        let lib = library_dir();
+        let lib_canon = fs::canonicalize(&lib).ok();
+        let candidate = package_dir_for_source(&entry.source)
+            .unwrap_or_else(|| lib.join(&entry.id));
+        if candidate.is_dir() {
+            let safe_inside_lib = match (&lib_canon, fs::canonicalize(&candidate).ok()) {
+                (Some(lc), Some(cc)) => cc.parent() == Some(lc.as_path()),
+                _ => false,
+            };
+            if safe_inside_lib {
+                let _ = fs::remove_dir_all(&candidate);
+            }
         }
     }
     let _ = fs::remove_dir_all(web_cache_dir().join(&entry.id));
@@ -291,7 +358,17 @@ fn classify_managed_package(dir: &Path) -> Option<WallpaperEntry> {
     }
     let raw = fs::read_to_string(&manifest_path).ok()?;
     let m: ManagedWallpaperManifest = serde_json::from_str(&raw).ok()?;
-    let payload_path = if m.payload_file.is_empty() || m.payload_file == "." {
+    let mut entry_file = m.entry_file;
+    let payload_path = if m.kind == WallpaperKind::WebHelper {
+        // Self-heal legacy web packages whose manifest mistakenly saved `payload_file: "index.html"`
+        if entry_file.is_none() {
+            let pl = m.payload_file.to_ascii_lowercase();
+            if (pl.ends_with(".html") || pl.ends_with(".htm")) && dir.join(&m.payload_file).is_file() {
+                entry_file = Some(m.payload_file.clone());
+            }
+        }
+        dir.to_path_buf()
+    } else if m.payload_file.is_empty() || m.payload_file == "." {
         dir.to_path_buf()
     } else {
         dir.join(&m.payload_file)
@@ -324,7 +401,7 @@ fn classify_managed_package(dir: &Path) -> Option<WallpaperEntry> {
         },
         favorite: false,
         accent_hex: accent.into(),
-        entry_file: m.entry_file,
+        entry_file,
         thumb_file: m.thumb_file,
         preview_file: m.preview_file,
         managed: true,
@@ -2219,5 +2296,53 @@ mod tests {
             .find(|w| w.name.to_ascii_lowercase().contains("hinata"));
         assert!(hinata.is_some());
         assert_eq!(hinata.unwrap().kind, WallpaperKind::Video);
+    }
+
+    #[test]
+    fn creates_clean_deduplicated_package_dirs_and_self_heals_web_manifest() {
+        let tmp = std::env::temp_dir().join("ld_core_pkg_naming_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let prev_home = std::env::var_os("LIVELYDREAMS_HOME");
+        std::env::set_var("LIVELYDREAMS_HOME", &tmp);
+        crate::set_active_library_dir_override(None);
+
+        let (id1, dir1) = create_managed_package_dir("White Oak: 4K?").unwrap();
+        let (id2, dir2) = create_managed_package_dir("White Oak: 4K?").unwrap();
+        assert_eq!(dir1.file_name().unwrap().to_str().unwrap(), "White Oak 4K");
+        assert_eq!(dir2.file_name().unwrap().to_str().unwrap(), "White Oak 4K (2)");
+        assert_eq!(id1, "white-oak-4k");
+        assert_eq!(id2, "white-oak-4k-2");
+
+        fs::write(dir1.join("index.html"), "<html></html>").unwrap();
+        let legacy_manifest = ManagedWallpaperManifest {
+            id: id1.clone(),
+            name: "White Oak 4K".into(),
+            kind: WallpaperKind::WebHelper,
+            payload_file: "index.html".into(),
+            codec_label: "HTML / WebGL".into(),
+            resolution: "WebView2".into(),
+            entry_file: None,
+            thumb_file: None,
+            preview_file: None,
+            is_interactive: false,
+        };
+        save_wallpaper_manifest(&dir1, &legacy_manifest).unwrap();
+        let wp = classify_managed_package(&dir1).expect("should self-heal legacy web manifest");
+        assert_eq!(PathBuf::from(&wp.source), dir1);
+        assert_eq!(wp.entry_file.as_deref(), Some("index.html"));
+
+        let mut custom = WallpaperCustomSettings::default();
+        custom.speed = 1.5;
+        save_wallpaper_settings_at_dir(&dir1, &custom).unwrap();
+        let loaded = load_wallpaper_settings_at_dir(&dir1).expect("load settings from named dir");
+        assert!((loaded.speed - 1.5).abs() < 0.001);
+
+        if let Some(p) = prev_home {
+            std::env::set_var("LIVELYDREAMS_HOME", p);
+        } else {
+            std::env::remove_var("LIVELYDREAMS_HOME");
+        }
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

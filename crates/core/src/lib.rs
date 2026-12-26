@@ -1,4 +1,5 @@
 pub mod library;
+pub mod themes;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -19,6 +20,10 @@ pub const ISSUES_URL: &str = "https://github.com/jinsu-2005/LivelyDreams/issues"
 pub const DISCUSSIONS_URL: &str = "https://github.com/jinsu-2005/LivelyDreams/discussions";
 pub const WEBSITE_URL: &str = "https://jinsu-2005.github.io/LivelyDreams";
 pub const LICENSE_URL: &str = "https://github.com/jinsu-2005/LivelyDreams/blob/main/LICENSE";
+pub const GALLERY_REPO_URL: &str = "https://github.com/jinsu-2005/LivelyDreams-Gallery";
+pub const GALLERY_SUBMIT_URL: &str = "https://github.com/jinsu-2005/LivelyDreams-Gallery/issues/new/choose";
+pub const GALLERY_CATALOG_URL: &str = "https://jinsu-2005.github.io/LivelyDreams-Gallery/catalog.json";
+pub const GALLERY_THEMES_URL: &str = "https://jinsu-2005.github.io/LivelyDreams-Gallery/themes.json";
 /// Replace with your reserved Microsoft Partner Center Store Product ID before Store submission.
 pub const STORE_PRODUCT_ID: &str = "LIVELYDREAMS_STORE_ID";
 
@@ -610,6 +615,8 @@ pub struct AppConfig {
     pub dark_theme: bool,
     pub accent_hex: String,
     #[serde(default)]
+    pub active_theme_id: String,
+    #[serde(default)]
     pub theme_preset: AppThemePreset,
     #[serde(default)]
     pub backdrop_mode: WindowBackdropMode,
@@ -623,7 +630,9 @@ pub struct AppConfig {
     pub default_fit: FitMode,
     pub profile: PerformanceProfile,
     pub engine_paused: bool,
+    #[serde(default = "default_true")]
     pub start_engine_with_windows: bool,
+    #[serde(default = "default_true")]
     pub exit_studio_to_zero_mb: bool,
     #[serde(default = "default_true")]
     pub show_tray_icon: bool,
@@ -631,6 +640,7 @@ pub struct AppConfig {
     pub active_layout_id: String,
     #[serde(default = "library::discover_default_folders")]
     pub wallpaper_folders: Vec<String>,
+    #[serde(default)]
     pub wallpapers: Vec<WallpaperEntry>,
     /// Per-wallpaper isolated customization settings (keyed by wallpaper `id`).
     #[serde(default)]
@@ -653,15 +663,16 @@ impl Default for AppConfig {
         Self {
             dark_theme: true,
             accent_hex: "#38BDF8".into(),
+            active_theme_id: "true-dark".into(),
             theme_preset: AppThemePreset::Default,
-            backdrop_mode: WindowBackdropMode::Mica,
-            surface_opacity: 92,
+            backdrop_mode: WindowBackdropMode::Solid,
+            surface_opacity: 100,
             app_icon: AppIconStyle::Aurora,
-            studio_renderer: StudioRendererMode::Adaptive,
+            studio_renderer: StudioRendererMode::SoftwareZeroGpu,
             default_fit: FitMode::Fill,
             profile: PerformanceProfile::Balanced,
             engine_paused: false,
-            start_engine_with_windows: false,
+            start_engine_with_windows: true,
             exit_studio_to_zero_mb: true,
             show_tray_icon: true,
             monitor_mode: MonitorTopologyMode::Independent,
@@ -825,6 +836,10 @@ pub fn thumb_cache_dir() -> PathBuf {
 
 pub fn webview_data_dir() -> PathBuf {
     cache_root_dir().join("WebView2Data")
+}
+
+pub fn discover_cache_dir() -> PathBuf {
+    cache_root_dir().join("Discover")
 }
 
 #[cfg(windows)]
@@ -1154,6 +1169,15 @@ pub fn merge_scanned_wallpapers(existing: &mut Vec<WallpaperEntry>, folders: &[S
 }
 
 impl AppConfig {
+    /// Keeps legacy `profile` field synchronized with `global_fps_limit` (single source of truth).
+    pub fn sync_profile_from_fps(&mut self) {
+        self.profile = match self.suspension.global_fps_limit {
+            0..=18 => PerformanceProfile::UltraLightweight,
+            19..=36 => PerformanceProfile::Balanced,
+            _ => PerformanceProfile::VisualExperience,
+        };
+    }
+
     pub fn load_or_default() -> Self {
         let _ = library::seed_bundled_wallpapers_if_needed();
         let path = config_path();
@@ -1165,10 +1189,28 @@ impl AppConfig {
                 {
                     cfg.updater.github_repo = DEFAULT_GITHUB_REPO.into();
                 }
+                if cfg.active_theme_id.trim().is_empty() {
+                    cfg.active_theme_id =
+                        themes::theme_id_from_legacy(cfg.theme_preset, cfg.dark_theme).to_string();
+                }
+                // Enforce safe non-placebo invariants across upgraded configs
+                cfg.show_tray_icon = true;
+                cfg.exit_studio_to_zero_mb = true;
+                cfg.suspension.hardware_video_decode = true;
+                cfg.suspension.pause_on_session_lock = true;
+                cfg.suspension.web_disk_cache = false;
+                cfg.studio_renderer = StudioRendererMode::SoftwareZeroGpu;
+                cfg.backdrop_mode = WindowBackdropMode::Solid;
+                cfg.surface_opacity = 100;
+                cfg.sync_profile_from_fps();
+
                 merge_scanned_wallpapers(&mut cfg.wallpapers, &cfg.wallpaper_folders);
                 for w in &cfg.wallpapers {
                     if !cfg.wallpaper_settings.contains_key(&w.id) {
-                        if let Some(s) = library::load_wallpaper_settings_file(&w.id) {
+                        let loaded = library::package_dir_for_source(&w.source)
+                            .and_then(|d| library::load_wallpaper_settings_at_dir(&d))
+                            .or_else(|| library::load_wallpaper_settings_file(&w.id));
+                        if let Some(s) = loaded {
                             cfg.wallpaper_settings.insert(w.id.clone(), s);
                         }
                     }
@@ -1194,9 +1236,17 @@ impl AppConfig {
         }
     }
 
-    /// Persists isolated settings for a single wallpaper into `AppConfig` AND `Library/<id>/settings.json`.
+    /// Persists isolated settings for a single wallpaper into `AppConfig` AND its package `settings.json`.
     pub fn set_settings_for(&mut self, wallpaper_id: &str, settings: WallpaperCustomSettings) {
-        let _ = library::save_wallpaper_settings_file(wallpaper_id, &settings);
+        if let Some(wp) = self.wallpapers.iter().find(|w| w.id == wallpaper_id) {
+            if let Some(pkg_dir) = library::package_dir_for_source(&wp.source) {
+                let _ = library::save_wallpaper_settings_at_dir(&pkg_dir, &settings);
+            } else {
+                let _ = library::save_wallpaper_settings_file(wallpaper_id, &settings);
+            }
+        } else {
+            let _ = library::save_wallpaper_settings_file(wallpaper_id, &settings);
+        }
         self.wallpaper_settings
             .insert(wallpaper_id.to_string(), settings);
     }
@@ -1206,6 +1256,7 @@ impl AppConfig {
         self.profile = PerformanceProfile::Balanced;
         self.suspension = SuspensionConfig::default();
         self.default_fit = FitMode::Fill;
+        self.sync_profile_from_fps();
     }
 
     pub fn rescan_library(&mut self) -> usize {
