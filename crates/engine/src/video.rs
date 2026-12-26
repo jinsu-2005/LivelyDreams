@@ -44,8 +44,10 @@ pub struct VideoWallpaperPlayer {
     pub is_hardware: bool,
     pub is_p010: bool,
     pub last_pos_100ns: i64,
+    pub looped_this_tick: bool,
     last_frame_time: std::time::Instant,
     accum_sec: f32,
+    src_frame_accum: f32,
 }
 
 unsafe fn open_configured_reader(
@@ -247,8 +249,10 @@ impl VideoWallpaperPlayer {
                 is_hardware: is_hw,
                 is_p010,
                 last_pos_100ns: 0,
+                looped_this_tick: false,
                 last_frame_time: std::time::Instant::now(),
                 accum_sec: 0.0,
+                src_frame_accum: 0.0,
             })
         }
     }
@@ -260,6 +264,7 @@ impl VideoWallpaperPlayer {
                 let _ = self.reader.SetCurrentPosition(&GUID::zeroed(), &pv);
             }
             self.last_pos_100ns = pos_100ns;
+            self.src_frame_accum = 0.0;
         }
     }
 
@@ -320,6 +325,8 @@ impl VideoWallpaperPlayer {
 
     pub fn set_speed(&mut self, speed: f32) {
         self.speed = speed.clamp(0.25, 2.5);
+        self.src_frame_accum = 0.0;
+        self.accum_sec = 0.0;
     }
 
     pub fn pause(&mut self) {
@@ -331,20 +338,20 @@ impl VideoWallpaperPlayer {
             self.paused = false;
             self.last_frame_time = std::time::Instant::now();
             self.accum_sec = 0.0;
+            self.src_frame_accum = 0.0;
         }
     }
 
     pub fn render_interval_ms(&self, max_fps: u32) -> u32 {
         let target_fps = (self.source_fps * self.speed)
             .min(max_fps.max(1) as f32)
-            .clamp(5.0, 60.0);
-        ((1000.0 / target_fps).floor() as u32).clamp(16, 200)
+            .clamp(4.0, 60.0);
+        ((1000.0 / target_fps).floor() as u32).clamp(16, 250)
     }
 
     /// Reads and presents/uploads the next DXVA NV12 frame according to `max_fps` & `speed`.
-    /// Uses Zero-3D-Shader Direct VideoProcessorBlt when `grade.is_neutral()` (0% 3D GPU!),
-    /// and properly skips excess source frames when `source_fps > max_fps` so 60 FPS videos
-    /// capped to 30 FPS play at authentic 1.0x speed without spinning GPU!
+    /// Uses fractional source-frame accumulation so every speed (`0.25x..2.0x`) plays smoothly
+    /// at authentic speed without integer rounding quantization or GPU spin!
     pub fn step_frame(
         &mut self,
         d3d: &mut D3dWallpaperRenderer,
@@ -353,6 +360,7 @@ impl VideoWallpaperPlayer {
         fit: FitMode,
         grade: ColorGradeParams,
     ) -> VideoStepResult {
+        self.looped_this_tick = false;
         if self.paused {
             return VideoStepResult::Skipped;
         }
@@ -361,23 +369,20 @@ impl VideoWallpaperPlayer {
         let dt = now.duration_since(self.last_frame_time).as_secs_f32().min(0.25);
         self.last_frame_time = now;
 
-        let effective_src_fps = (self.source_fps * self.speed).clamp(1.0, 120.0);
+        let effective_src_fps = (self.source_fps * self.speed).clamp(1.0, 180.0);
         let present_fps = effective_src_fps.min(max_fps.max(1) as f32).clamp(1.0, 60.0);
         let frame_interval = 1.0 / present_fps;
 
         let mut frames_to_advance: u32 = 1;
         if self.has_first_frame {
             self.accum_sec += dt;
-            if self.accum_sec < frame_interval {
+            self.src_frame_accum += dt * effective_src_fps;
+            if self.accum_sec < frame_interval || self.src_frame_accum < 1.0 {
                 return VideoStepResult::Skipped;
             }
-            // Never burst-decode multiple 4K frames on timer jitter when source FPS matches cap!
-            frames_to_advance = if effective_src_fps <= present_fps * 1.15 {
-                1
-            } else {
-                ((effective_src_fps / present_fps).round() as u32).clamp(1, 2)
-            };
-            self.accum_sec = (self.accum_sec - frame_interval).min(frame_interval * 0.5);
+            frames_to_advance = (self.src_frame_accum.floor() as u32).clamp(1, 4);
+            self.src_frame_accum = (self.src_frame_accum - frames_to_advance as f32).clamp(0.0, 2.0);
+            self.accum_sec = (self.accum_sec - frame_interval).clamp(0.0, frame_interval * 0.5);
         }
 
         unsafe {
@@ -416,6 +421,7 @@ impl VideoWallpaperPlayer {
                     let zero = PROPVARIANT::from(0i64);
                     let _ = self.reader.SetCurrentPosition(&GUID::zeroed(), &zero);
                     self.last_pos_100ns = 0;
+                    self.looped_this_tick = true;
                     continue;
                 }
 

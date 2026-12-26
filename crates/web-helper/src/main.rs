@@ -77,7 +77,7 @@ struct LaunchArgs {
     height: i32,
     fps: u32,
     dim: u8,
-    mute: bool,
+    volume: u8,
     mouse_input: bool,
     disk_cache: bool,
     css_filter: String,
@@ -93,6 +93,7 @@ enum ControlCmd {
     Move(i32, i32, i32, i32),
     Dim(u8),
     Mute(bool),
+    Volume(u8),
     Mouse(bool),
     Filter(String),
     Props(String),
@@ -121,7 +122,7 @@ struct HelperState {
     height: i32,
     fps: u32,
     dim: u8,
-    mute: bool,
+    volume: u8,
     mouse_input: bool,
     last_cursor: (i32, i32),
     last_lbtn_down: bool,
@@ -147,6 +148,7 @@ fn parse_args() -> Result<LaunchArgs, String> {
     let mut fps = 30u32;
     let mut dim = 0u8;
     let mut mute = true;
+    let mut volume_explicit: Option<u8> = None;
     let mut mouse_input = true;
     let mut disk_cache = false;
     let mut css_filter = "none".to_string();
@@ -211,6 +213,13 @@ fn parse_args() -> Result<LaunchArgs, String> {
                     mute = v != "0" && v.to_ascii_lowercase() != "false";
                 }
             }
+            "--volume" => {
+                if let Some(v) = it.next() {
+                    if let Ok(n) = v.parse::<u8>() {
+                        volume_explicit = Some(n.min(100));
+                    }
+                }
+            }
             "--mouse" => {
                 if let Some(v) = it.next() {
                     mouse_input = v != "0" && v.to_ascii_lowercase() != "false";
@@ -260,7 +269,7 @@ fn parse_args() -> Result<LaunchArgs, String> {
         height,
         fps,
         dim,
-        mute,
+        volume: volume_explicit.unwrap_or(if mute { 0 } else { 100 }),
         mouse_input,
         disk_cache,
         css_filter,
@@ -344,7 +353,7 @@ fn main() {
             height: args.height,
             fps: args.fps,
             dim: args.dim,
-            mute: args.mute,
+            volume: args.volume,
             mouse_input: args.mouse_input,
             last_cursor: (-99999, -99999),
             last_lbtn_down: false,
@@ -442,6 +451,10 @@ fn parse_control_line(line: &str) -> Option<ControlCmd> {
         "MUTE" => {
             let v = parts.next()?;
             Some(ControlCmd::Mute(v != "0" && v.to_ascii_lowercase() != "false"))
+        }
+        "VOLUME" => {
+            let v = parts.next()?.parse::<u8>().ok()?.min(100);
+            Some(ControlCmd::Volume(v))
         }
         "MOUSE" => {
             let v = parts.next()?;
@@ -724,7 +737,7 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
     let height = args.height;
     let fps = args.fps;
     let dim = args.dim;
-    let mute = args.mute;
+    let volume = args.volume;
     let attach_desktop = args.attach_desktop;
     let css_filter = args.css_filter.clone();
     let props_json = args.props_json.clone();
@@ -795,6 +808,7 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
                                                 if let Some(st) = s.borrow().as_ref() {
                                                     let js = build_push_state_js(
                                                         st.dim,
+                                                        st.volume,
                                                         st.fps,
                                                         &st.css_filter,
                                                         &st.props_json,
@@ -813,11 +827,12 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
                             );
 
                             if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
-                                let _ = wv8.SetIsMuted(mute);
+                                let _ = wv8.SetIsMuted(volume == 0);
                             }
 
                             let script = overlay_and_lively_bridge_js(
                                 dim,
+                                volume,
                                 fps,
                                 attach_desktop,
                                 &css_filter,
@@ -884,12 +899,20 @@ fn sanitize_json_literal(json: &str) -> &str {
     }
 }
 
-fn build_push_state_js(dim_percent: u8, target_fps: u32, css_filter: &str, props_json: &str) -> String {
+fn build_push_state_js(
+    dim_percent: u8,
+    volume_percent: u8,
+    target_fps: u32,
+    css_filter: &str,
+    props_json: &str,
+) -> String {
     let alpha = (dim_percent.min(80) as f32) / 100.0;
+    let vol = (volume_percent.min(100) as f32) / 100.0;
     let esc_filter = css_filter.replace('\\', "\\\\").replace('\'', "\\'");
     let safe_props = sanitize_json_literal(props_json);
     format!(
         "window.__ldSetFps && window.__ldSetFps({target_fps});\
+         window.__ldSetVolume && window.__ldSetVolume({vol:.3});\
          window.__studioSetDim && window.__studioSetDim({alpha:.3});\
          window.__studioSetFilter && window.__studioSetFilter('{esc_filter}');\
          window.__ldApplyProps && window.__ldApplyProps({safe_props});"
@@ -898,12 +921,14 @@ fn build_push_state_js(dim_percent: u8, target_fps: u32, css_filter: &str, props
 
 fn overlay_and_lively_bridge_js(
     dim_percent: u8,
+    volume_percent: u8,
     target_fps: u32,
     desktop_mode: bool,
     css_filter: &str,
     props_json: &str,
 ) -> String {
     let alpha = (dim_percent.min(80) as f32) / 100.0;
+    let vol = (volume_percent.min(100) as f32) / 100.0;
     let esc_filter = css_filter.replace('\\', "\\\\").replace('\'', "\\'");
     let safe_props = sanitize_json_literal(props_json);
     let desktop_flag = if desktop_mode { "true" } else { "false" };
@@ -911,8 +936,67 @@ fn overlay_and_lively_bridge_js(
         r#"(function(){{
   var pendingProps = {safe_props};
   var targetFps = {target_fps};
+  var masterVol = {vol:.3};
   var isPaused = false;
   var desktopMode = {desktop_flag};
+
+  function applyMediaVolume(el){{
+    try{{
+      if(!el) return;
+      el.volume = Math.max(0, Math.min(1, masterVol));
+      el.muted = masterVol <= 0.001;
+    }}catch(_e){{}}
+  }}
+  function applyAllVolume(){{
+    try{{
+      var els = document.querySelectorAll('video, audio');
+      for(var i = 0; i < els.length; i++){{ applyMediaVolume(els[i]); }}
+      if(window.__ldAudioCtxs){{
+        for(var j = 0; j < window.__ldAudioCtxs.length; j++){{
+          var g = window.__ldAudioCtxs[j].__ldMasterGain;
+          if(g && g.gain){{ g.gain.value = masterVol; }}
+        }}
+      }}
+    }}catch(_e){{}}
+  }}
+  window.__ldSetVolume = function(v){{
+    var n = Number(v);
+    if(!Number.isFinite(n)) return;
+    masterVol = Math.max(0, Math.min(1, n));
+    applyAllVolume();
+  }};
+  window.addEventListener('play', function(ev){{
+    if(ev && ev.target && (ev.target.tagName === 'VIDEO' || ev.target.tagName === 'AUDIO')){{
+      applyMediaVolume(ev.target);
+    }}
+  }}, true);
+  try{{
+    if(window.AudioNode && AudioNode.prototype && !AudioNode.prototype.__ldHooked){{
+      window.__ldAudioCtxs = [];
+      var origConnect = AudioNode.prototype.connect;
+      AudioNode.prototype.connect = function(dest){{
+        try{{
+          if(dest && dest.context && dest === dest.context.destination && this !== dest.context.__ldMasterGain){{
+            var ctx = dest.context;
+            if(!ctx.__ldMasterGain && ctx.createGain){{
+              var g = ctx.createGain();
+              g.gain.value = masterVol;
+              origConnect.call(g, ctx.destination);
+              ctx.__ldMasterGain = g;
+              window.__ldAudioCtxs.push(ctx);
+            }}
+            if(ctx.__ldMasterGain){{
+              var args = Array.prototype.slice.call(arguments);
+              args[0] = ctx.__ldMasterGain;
+              return origConnect.apply(this, args);
+            }}
+          }}
+        }}catch(_e){{}}
+        return origConnect.apply(this, arguments);
+      }};
+      AudioNode.prototype.__ldHooked = true;
+    }}
+  }}catch(_e){{}}
 
   // 1. Cap devicePixelRatio to 1.0 & prefer low-power WebGL without heavy MSAA on desktop wallpapers
   //    so 125%-150% DPI & 4x MSAA don't spike GPU usage!
@@ -1114,7 +1198,9 @@ fn overlay_and_lively_bridge_js(
     injectDesktopCss();
     applyDim({alpha:.3});
     applyFilter('{esc_filter}');
+    applyAllVolume();
     dispatchPropsNow();
+    setTimeout(applyAllVolume, 300);
     setTimeout(dispatchPropsNow, 150);
     setTimeout(dispatchPropsNow, 480);
     setTimeout(dispatchPropsNow, 1100);
@@ -1380,12 +1466,38 @@ fn handle_control_queue() {
             ControlCmd::Mute(m) => {
                 STATE.with(|s| {
                     if let Some(st) = s.borrow_mut().as_mut() {
-                        st.mute = m;
+                        st.volume = if m { 0 } else { if st.volume == 0 { 100 } else { st.volume } };
+                        let vol = st.volume;
                         if let Some(wv) = &st.webview {
-                            if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
-                                unsafe {
-                                    let _ = wv8.SetIsMuted(m);
+                            unsafe {
+                                if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
+                                    let _ = wv8.SetIsMuted(vol == 0);
                                 }
+                                let js = format!(
+                                    "window.__ldSetVolume && window.__ldSetVolume({:.3});",
+                                    vol as f32 / 100.0
+                                );
+                                let _ = wv.ExecuteScript(&HSTRING::from(js), None);
+                            }
+                        }
+                    }
+                });
+            }
+            ControlCmd::Volume(v) => {
+                STATE.with(|s| {
+                    if let Some(st) = s.borrow_mut().as_mut() {
+                        st.volume = v.min(100);
+                        let vol = st.volume;
+                        if let Some(wv) = &st.webview {
+                            unsafe {
+                                if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
+                                    let _ = wv8.SetIsMuted(vol == 0);
+                                }
+                                let js = format!(
+                                    "window.__ldSetVolume && window.__ldSetVolume({:.3});",
+                                    vol as f32 / 100.0
+                                );
+                                let _ = wv.ExecuteScript(&HSTRING::from(js), None);
                             }
                         }
                     }

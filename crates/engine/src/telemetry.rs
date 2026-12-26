@@ -82,7 +82,7 @@ impl PdhGpuMonitor {
     }
 
     fn sample(&mut self, tracked_pids: &HashSet<u32>) -> (f32, u8) {
-        if self.last_collect.elapsed().as_millis() < 900 {
+        if self.last_collect.elapsed().as_millis() < 700 {
             return (self.cached_proc_gpu, self.cached_sys_gpu);
         }
         self.last_collect = Instant::now();
@@ -374,11 +374,15 @@ impl TelemetryCollector {
         desktop_host_mode: String,
         active_backend: String,
         extra_gpu_pids: &[u32],
+        extra_ram_mb: f32,
         monitors: Vec<MonitorSnapshot>,
         components: Vec<ComponentUsage>,
     ) -> TelemetrySnapshot {
         let (proc_cpu, sys_cpu) = self.refresh_cpu_counters();
-        let (private_ws_mb, ws_mb, committed_mb) = self.read_process_memory_mb();
+        let (engine_private_ws_mb, engine_ws_mb, engine_committed_mb) = self.read_process_memory_mb();
+        let private_ws_mb = engine_private_ws_mb + extra_ram_mb.max(0.0);
+        let ws_mb = engine_ws_mb + extra_ram_mb.max(0.0);
+        let committed_mb = engine_committed_mb + extra_ram_mb.max(0.0);
         let (proc_gpu, sys_gpu) = self.sample_gpu(extra_gpu_pids);
         let (net_down_kbps, net_up_kbps) = self.sample_network_kbps();
         let (disk_free_gb, disk_total_gb) = read_system_disk_gb();

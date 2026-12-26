@@ -11,6 +11,7 @@ pub enum EngineCommand {
     GetConfig,
     ApplyFullConfig(AppConfig),
     SetPaused(bool),
+    SetGlobalFps(u32),
     SetProfile(PerformanceProfile),
     ApplyWallpaper {
         monitor_index: u32,

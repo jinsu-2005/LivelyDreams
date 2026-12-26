@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
-use studio_core::{AppIconStyle, AppThemePreset};
+use studio_core::themes::ThemeDefinition;
+use studio_core::AppIconStyle;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -44,19 +45,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, HICON, HWND_TOPMOST, IDI_APPLICATION, IMAGE_ICON,
     LR_DEFAULTSIZE, LR_SHARED, SM_CXSMICON, SM_CYSMICON, SWP_SHOWWINDOW, SW_SHOW,
     WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW, WS_EX_TOPMOST,
-    WS_EX_TOOLWINDOW, WS_POPUP, SetWindowPos,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_TOPMOST,
+    WS_EX_TOOLWINDOW, WS_POPUP, SetWindowPos, KillTimer, SetTimer,
 };
 
 pub const WM_TRAY_ICON: u32 = WM_APP + 10;
+pub const WM_TRAY_REFRESH: u32 = WM_APP + 11;
+const TIMER_TRAY_LIVE: usize = 77;
 
 pub const IDM_OPEN_STUDIO: u32 = 1001;
 pub const IDM_TOGGLE_PAUSE: u32 = 1002;
 pub const IDM_CLEAR_WALLPAPER: u32 = 1003;
-pub const IDM_PROFILE_ULTRA: u32 = 1004;
-pub const IDM_PROFILE_BALANCED: u32 = 1005;
-pub const IDM_PROFILE_VISUAL: u32 = 1006;
-pub const IDM_TRIM_MEMORY: u32 = 1007;
+pub const IDM_FPS_15: u32 = 1004;
+pub const IDM_FPS_30: u32 = 1005;
+pub const IDM_FPS_60: u32 = 1006;
 pub const IDM_EXIT: u32 = 1008;
 
 #[derive(Clone)]
@@ -64,12 +66,11 @@ pub struct TrayMenuContext {
     pub paused: bool,
     pub has_live_wp: bool,
     pub active_wp_name: String,
-    pub profile_idx: u8,
+    pub fps_limit: u32,
     pub ram_mb: f32,
     pub cpu_pct: f32,
     pub gpu_pct: f32,
-    pub dark_theme: bool,
-    pub theme_preset: AppThemePreset,
+    pub active_theme: ThemeDefinition,
     pub accent_hex: String,
 }
 
@@ -107,115 +108,35 @@ fn rgb_to_colref(rgb: u32) -> u32 {
     (b << 16) | (g << 8) | r
 }
 
-fn palette_for(preset: AppThemePreset, dark: bool, accent_hex: &str) -> MenuPalette {
-    let accent = parse_hex_rgb(accent_hex, 0x38BDF8);
-    match preset {
-        AppThemePreset::Default if !dark => MenuPalette {
-            is_dark: false,
-            bg: 0xF9F9FB,
-            card: 0xFFFFFF,
-            hover: 0xECEEF3,
-            border: 0xD4D8E1,
-            border_colref: rgb_to_colref(0xD4D8E1),
-            sep: 0xE2E5EC,
-            text: 0x18181B,
-            sub: 0x626670,
-            accent: if accent == 0x38BDF8 { 0x0067C0 } else { accent },
-            danger: 0xDC2626,
-            green: 0x10B981,
-            amber: 0xD97706,
-        },
-        AppThemePreset::Default => MenuPalette {
-            // True Windows 11 Neutral Charcoal Dark Mode
-            is_dark: true,
-            bg: 0x202020,
-            card: 0x2B2B2B,
-            hover: 0x343434,
-            border: 0x3D3D3D,
-            border_colref: rgb_to_colref(0x3D3D3D),
-            sep: 0x333333,
-            text: 0xF5F5F5,
-            sub: 0xA3A3A3,
-            accent,
-            danger: 0xF87171,
-            green: 0x34D399,
-            amber: 0xFBBF24,
-        },
-        AppThemePreset::MidnightBlue => MenuPalette {
-            is_dark: true,
-            bg: 0x111624,
-            card: 0x192235,
-            hover: 0x25324B,
-            border: 0x2E3F5E,
-            border_colref: rgb_to_colref(0x2E3F5E),
-            sep: 0x23304A,
-            text: 0xF1F5F9,
-            sub: 0x94A3B8,
-            accent,
-            danger: 0xFB7185,
-            green: 0x34D399,
-            amber: 0xFBBF24,
-        },
-        AppThemePreset::OledBlack => MenuPalette {
-            is_dark: true,
-            bg: 0x08080A,
-            card: 0x121215,
-            hover: 0x1D1D22,
-            border: 0x28282E,
-            border_colref: rgb_to_colref(0x28282E),
-            sep: 0x1E1E24,
-            text: 0xFAFAFA,
-            sub: 0x9CA3AF,
-            accent,
-            danger: 0xF87171,
-            green: 0x34D399,
-            amber: 0xFBBF24,
-        },
-        AppThemePreset::NordFrost => MenuPalette {
-            is_dark: true,
-            bg: 0x2E3440,
-            card: 0x3B4252,
-            hover: 0x434C5E,
-            border: 0x4C566A,
-            border_colref: rgb_to_colref(0x4C566A),
-            sep: 0x434C5E,
-            text: 0xECEFF4,
-            sub: 0xAEB8C9,
-            accent: 0x88C0D0,
-            danger: 0xBF616A,
-            green: 0xA3BE8C,
-            amber: 0xEBCB8B,
-        },
-        AppThemePreset::SynthwaveGlass => MenuPalette {
-            is_dark: true,
-            bg: 0x140E24,
-            card: 0x1E1636,
-            hover: 0x2B204C,
-            border: 0x463078,
-            border_colref: rgb_to_colref(0x463078),
-            sep: 0x312358,
-            text: 0xFAF5FF,
-            sub: 0xC4B5FD,
-            accent: 0xF472B6,
-            danger: 0xFB7185,
-            green: 0x2DD4BF,
-            amber: 0xFBBF24,
-        },
-        AppThemePreset::EmeraldSlate => MenuPalette {
-            is_dark: true,
-            bg: 0x0D1815,
-            card: 0x152520,
-            hover: 0x1E352E,
-            border: 0x28473D,
-            border_colref: rgb_to_colref(0x28473D),
-            sep: 0x1E352E,
-            text: 0xECFDF5,
-            sub: 0x99BEB0,
-            accent: 0x34D399,
-            danger: 0xF87171,
-            green: 0x34D399,
-            amber: 0xFBBF24,
-        },
+fn palette_for(theme: &ThemeDefinition, accent_hex: &str) -> MenuPalette {
+    let raw_accent = parse_hex_rgb(accent_hex, parse_hex_rgb(&theme.default_accent, 0x38BDF8));
+    let bg = parse_hex_rgb(&theme.bg_popover, if theme.is_dark { 0x202020 } else { 0xF9F9FB });
+    let card = parse_hex_rgb(&theme.bg_surface, if theme.is_dark { 0x2B2B2B } else { 0xFFFFFF });
+    let hover = parse_hex_rgb(&theme.bg_hover, if theme.is_dark { 0x343434 } else { 0xECEEF3 });
+    let border = if theme.is_dark { 0x3D3D3D } else { 0xD4D8E1 };
+    let sep = if theme.is_dark { 0x333333 } else { 0xE2E5EC };
+    let text = parse_hex_rgb(&theme.text_primary, if theme.is_dark { 0xF5F5F5 } else { 0x18181B });
+    let sub = parse_hex_rgb(&theme.text_secondary, if theme.is_dark { 0xA3A3A3 } else { 0x626670 });
+    // User's selected Accent Color ALWAYS drives every theme uniformly (no hardcoded overrides!).
+    let accent = if !theme.is_dark && raw_accent == 0x38BDF8 {
+        0x0067C0
+    } else {
+        raw_accent
+    };
+    MenuPalette {
+        is_dark: theme.is_dark,
+        bg,
+        card,
+        hover,
+        border,
+        border_colref: rgb_to_colref(border),
+        sep,
+        text,
+        sub,
+        accent,
+        danger: if theme.is_dark { 0xF87171 } else { 0xDC2626 },
+        green: if theme.is_dark { 0x34D399 } else { 0x059669 },
+        amber: if theme.is_dark { 0xFBBF24 } else { 0xD97706 },
     }
 }
 
@@ -363,7 +284,28 @@ pub fn dismiss_fluent_popup() {
     let existing = POPUP.with(|p| p.borrow_mut().take());
     if let Some(st) = existing {
         unsafe {
+            let _ = KillTimer(st.popup_hwnd, TIMER_TRAY_LIVE);
             let _ = DestroyWindow(st.popup_hwnd);
+        }
+    }
+}
+
+/// Refreshes the open Fluent tray popup's real-time RAM / CPU / GPU header in place.
+pub fn update_fluent_popup_stats(ram_mb: f32, cpu_pct: f32, gpu_pct: f32, paused: bool) {
+    let target = POPUP.with(|cell| {
+        if let Some(st) = cell.borrow_mut().as_mut() {
+            st.ctx.ram_mb = ram_mb;
+            st.ctx.cpu_pct = cpu_pct;
+            st.ctx.gpu_pct = gpu_pct;
+            st.ctx.paused = paused;
+            Some(st.popup_hwnd)
+        } else {
+            None
+        }
+    });
+    if let Some(hwnd) = target {
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, false);
         }
     }
 }
@@ -436,40 +378,32 @@ fn show_fluent_popup(owner_hwnd: HWND, ctx: TrayMenuContext) {
             });
         }
         raw_rows.push(RowKind::Separator);
-        raw_rows.push(RowKind::SectionLabel("PERFORMANCE PROFILE".into()));
+        raw_rows.push(RowKind::SectionLabel("FRAME RATE LIMIT".into()));
         raw_rows.push(RowKind::Item {
-            cmd: IDM_PROFILE_ULTRA,
-            label: "Ultra Lightweight".into(),
-            hint: "15 FPS".into(),
+            cmd: IDM_FPS_15,
+            label: "15 FPS".into(),
+            hint: "Eco".into(),
             icon: 4,
-            checked: ctx.profile_idx == 0,
+            checked: ctx.fps_limit <= 18,
             danger: false,
         });
         raw_rows.push(RowKind::Item {
-            cmd: IDM_PROFILE_BALANCED,
-            label: "Balanced".into(),
-            hint: "30 FPS".into(),
+            cmd: IDM_FPS_30,
+            label: "30 FPS".into(),
+            hint: "Balanced".into(),
             icon: 4,
-            checked: ctx.profile_idx == 1,
+            checked: (19..=36).contains(&ctx.fps_limit),
             danger: false,
         });
         raw_rows.push(RowKind::Item {
-            cmd: IDM_PROFILE_VISUAL,
-            label: "Visual Experience".into(),
-            hint: "60 FPS".into(),
+            cmd: IDM_FPS_60,
+            label: "60 FPS".into(),
+            hint: "Smooth".into(),
             icon: 4,
-            checked: ctx.profile_idx == 2,
+            checked: ctx.fps_limit > 36,
             danger: false,
         });
         raw_rows.push(RowKind::Separator);
-        raw_rows.push(RowKind::Item {
-            cmd: IDM_TRIM_MEMORY,
-            label: "Trim Engine Memory".into(),
-            hint: "".into(),
-            icon: 5,
-            checked: false,
-            danger: false,
-        });
         raw_rows.push(RowKind::Item {
             cmd: IDM_EXIT,
             label: "Exit Background Engine".into(),
@@ -565,7 +499,7 @@ fn show_fluent_popup(owner_hwnd: HWND, ctx: TrayMenuContext) {
             py = work.bottom - px_h - margin;
         }
 
-        let pal = palette_for(ctx.theme_preset, ctx.dark_theme, &ctx.accent_hex);
+        let pal = palette_for(&ctx.active_theme, &ctx.accent_hex);
 
         let dark_val: i32 = if pal.is_dark { 1 } else { 0 };
         let _ = DwmSetWindowAttribute(
@@ -620,6 +554,7 @@ fn show_fluent_popup(owner_hwnd: HWND, ctx: TrayMenuContext) {
         );
         let _ = ShowWindow(popup_hwnd, SW_SHOW);
         let _ = SetForegroundWindow(popup_hwnd);
+        let _ = SetTimer(popup_hwnd, TIMER_TRAY_LIVE, 1000, None);
         let _ = InvalidateRect(popup_hwnd, None, false);
     }
 }
@@ -1117,7 +1052,17 @@ unsafe extern "system" fn fluent_popup_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_TIMER => {
+            if wparam.0 == TIMER_TRAY_LIVE {
+                let owner = POPUP.with(|cell| cell.borrow().as_ref().map(|s| s.owner_hwnd));
+                if let Some(o) = owner {
+                    let _ = PostMessageW(o, WM_TRAY_REFRESH, WPARAM(0), LPARAM(0));
+                }
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
+            let _ = KillTimer(hwnd, TIMER_TRAY_LIVE);
             POPUP.with(|cell| {
                 let _ = cell.borrow_mut().take();
             });

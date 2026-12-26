@@ -33,7 +33,7 @@ pub struct WebHelperManager {
     pub active_entry: String,
     pub suspended: bool,
     pub last_dim: u8,
-    pub last_mute: bool,
+    pub last_volume: u8,
     pub last_mouse: bool,
     pub last_disk_cache: bool,
     pub last_fps: u32,
@@ -53,7 +53,7 @@ impl WebHelperManager {
             active_entry: String::new(),
             suspended: false,
             last_dim: 0,
-            last_mute: true,
+            last_volume: 0,
             last_mouse: true,
             last_disk_cache: false,
             last_fps: 30,
@@ -99,7 +99,7 @@ impl WebHelperManager {
         width: i32,
         height: i32,
         dim: u8,
-        mute: bool,
+        volume: u8,
         mouse_input: bool,
         disk_cache: bool,
         target_fps: u32,
@@ -126,8 +126,8 @@ impl WebHelperManager {
             if self.last_dim != dim {
                 self.set_dim(dim);
             }
-            if self.last_mute != mute {
-                self.set_mute(mute);
+            if self.last_volume != volume.min(100) {
+                self.set_volume(volume);
             }
             if self.last_mouse != mouse_input {
                 self.set_mouse(mouse_input);
@@ -172,7 +172,9 @@ impl WebHelperManager {
             .arg("--dim")
             .arg(dim.min(80).to_string())
             .arg("--mute")
-            .arg(if mute { "1" } else { "0" })
+            .arg(if volume == 0 { "1" } else { "0" })
+            .arg("--volume")
+            .arg(volume.min(100).to_string())
             .arg("--mouse")
             .arg(if mouse_input { "1" } else { "0" })
             .arg("--disk-cache")
@@ -217,7 +219,7 @@ impl WebHelperManager {
         self.active_entry = entry.into();
         self.suspended = false;
         self.last_dim = dim;
-        self.last_mute = mute;
+        self.last_volume = volume.min(100);
         self.last_mouse = mouse_input;
         self.last_disk_cache = disk_cache;
         self.last_fps = fps;
@@ -262,10 +264,11 @@ impl WebHelperManager {
         }
     }
 
-    pub fn set_mute(&mut self, mute: bool) {
+    pub fn set_volume(&mut self, volume: u8) {
         if self.is_running() {
-            self.last_mute = mute;
-            self.send_line(&format!("MUTE {}", if mute { 1 } else { 0 }));
+            let v = volume.min(100);
+            self.last_volume = v;
+            self.send_line(&format!("VOLUME {v}"));
         }
     }
 

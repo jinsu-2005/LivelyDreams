@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod d3d11;
 mod desktop;
 mod suspension;
@@ -8,6 +9,7 @@ mod tray;
 mod video;
 mod web_helper;
 
+use audio::VideoAudioPlayer;
 use d3d11::{shader_mode_from_source, ColorGradeParams, D3dWallpaperRenderer};
 use desktop::{
     attach_behind_desktop_icons, enumerate_monitors, maintain_desktop_attachment,
@@ -18,17 +20,18 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
+use studio_core::themes::resolve_active_theme;
 use studio_core::{
-    AppConfig, BatteryAction, ComponentUsage, FitMode, PerformanceProfile, WallpaperCustomSettings,
-    WallpaperKind, WebInputMode, APP_VERSION,
+    AppConfig, BatteryAction, ComponentUsage, FitMode, WallpaperCustomSettings, WallpaperKind,
+    WebInputMode, APP_VERSION,
 };
 use studio_ipc::{EngineCommand, EngineResponse};
 use suspension::{evaluate_suspension, is_on_battery, trim_working_set, SuspensionDecision};
 use telemetry::TelemetryCollector;
 use tray::{
-    TrayIcon, TrayMenuContext, IDM_CLEAR_WALLPAPER, IDM_EXIT, IDM_OPEN_STUDIO,
-    IDM_PROFILE_BALANCED, IDM_PROFILE_ULTRA, IDM_PROFILE_VISUAL, IDM_TOGGLE_PAUSE,
-    IDM_TRIM_MEMORY, WM_TRAY_ICON,
+    update_fluent_popup_stats, TrayIcon, TrayMenuContext, IDM_CLEAR_WALLPAPER, IDM_EXIT,
+    IDM_FPS_15, IDM_FPS_30, IDM_FPS_60, IDM_OPEN_STUDIO, IDM_TOGGLE_PAUSE, WM_TRAY_ICON,
+    WM_TRAY_REFRESH,
 };
 use video::{VideoStepResult, VideoWallpaperPlayer};
 use web_helper::WebHelperManager;
@@ -78,6 +81,7 @@ struct EngineRuntime {
     config: AppConfig,
     d3d: Option<D3dWallpaperRenderer>,
     video: Option<VideoWallpaperPlayer>,
+    audio: Option<VideoAudioPlayer>,
     web_helper: WebHelperManager,
     tray: Option<TrayIcon>,
     telemetry: TelemetryCollector,
@@ -183,6 +187,7 @@ fn main() {
         config,
         d3d: None,
         video: None,
+        audio: None,
         web_helper: WebHelperManager::new(),
         tray,
         telemetry: TelemetryCollector::new(),
@@ -224,6 +229,7 @@ fn main() {
 
     RUNTIME.with(|cell| {
         if let Some(mut rt) = cell.borrow_mut().take() {
+            rt.audio = None;
             rt.web_helper.stop();
             rt.video = None;
             rt.d3d = None;
@@ -397,13 +403,49 @@ impl EngineRuntime {
         self.d3d.is_some()
     }
 
+    fn effective_volume_0_100(&self) -> u8 {
+        let s = self.active_wallpaper_settings();
+        if s.mute_audio {
+            0
+        } else {
+            self.config.suspension.global_volume.min(100)
+        }
+    }
+
+    fn sync_video_audio(&mut self) {
+        let paused = self.is_effectively_paused();
+        let vol_u8 = self.effective_volume_0_100();
+        let wp_is_video = self
+            .active_wallpaper()
+            .map(|w| w.kind == WallpaperKind::Video)
+            .unwrap_or(false);
+        if paused || !wp_is_video || vol_u8 == 0 {
+            self.audio = None;
+            return;
+        }
+        let Some(v) = &self.video else {
+            self.audio = None;
+            return;
+        };
+        let vol_f = (vol_u8 as f32) / 100.0;
+        let speed = v.speed;
+        if let Some(a) = &self.audio {
+            if a.path == v.path {
+                a.set_volume(vol_f);
+                a.set_speed(speed);
+                return;
+            }
+        }
+        self.audio = VideoAudioPlayer::try_start(&v.path, vol_f, speed, v.last_pos_100ns);
+    }
+
     fn apply_active_state(&mut self) {
         self.sync_tray_visibility();
         let wp = self.active_wallpaper().cloned();
         let paused = self.is_effectively_paused();
         let wp_settings = self.active_wallpaper_settings();
         let dim = wp_settings.dim_percent;
-        let mute = wp_settings.mute_audio || self.config.suspension.global_volume == 0;
+        let volume_u8 = self.effective_volume_0_100();
         let speed = wp_settings.speed.clamp(0.25, 2.5);
         let target_fps_req = if wp_settings.fps_cap > 0 {
             wp_settings.fps_cap
@@ -415,7 +457,8 @@ impl EngineRuntime {
 
         match wp.as_ref().map(|w| w.kind) {
             None | Some(WallpaperKind::StaticImage) => {
-                // Zero-overhead OS fast path: tear down WebView2, Video, and D3D11 completely.
+                // Zero-overhead OS fast path: tear down WebView2, Video, Audio, and D3D11 completely.
+                self.audio = None;
                 self.web_helper.stop();
                 if let Some(d3d) = &mut self.d3d {
                     d3d.clear_video_texture();
@@ -432,6 +475,7 @@ impl EngineRuntime {
                 trim_working_set();
             }
             Some(WallpaperKind::WebHelper) => {
+                self.audio = None;
                 // Release native renderers & HIDE engine's wallpaper_hwnd so LivelyDreamsWebHelper.exe
                 // owns the single layered child slot directly behind SHELLDLL_DefView!
                 self.video = None;
@@ -456,7 +500,7 @@ impl EngineRuntime {
                             );
                             let mouse_input =
                                 self.config.suspension.web_mouse_input == WebInputMode::MouseMove;
-                            let disk_cache = self.config.suspension.web_disk_cache;
+                            let disk_cache = false;
                             let _ = self.web_helper.start_or_update(
                                 &w.id,
                                 &dir,
@@ -466,7 +510,7 @@ impl EngineRuntime {
                                 width,
                                 height,
                                 dim,
-                                mute,
+                                volume_u8,
                                 mouse_input,
                                 disk_cache,
                                 eff_fps,
@@ -485,6 +529,7 @@ impl EngineRuntime {
                 self.web_helper.stop();
 
                 if paused {
+                    self.audio = None;
                     unsafe {
                         let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
                     }
@@ -525,7 +570,7 @@ impl EngineRuntime {
                                 unsafe {
                                     let _ = ShowWindow(self.wallpaper_hwnd, SW_SHOWNOACTIVATE);
                                 }
-                                let hw = self.config.suspension.hardware_video_decode;
+                                let hw = true;
                                 let same = self
                                     .video
                                     .as_ref()
@@ -533,12 +578,13 @@ impl EngineRuntime {
                                     .unwrap_or(false);
                                 if same {
                                     if let Some(v) = &mut self.video {
-                                        v.set_muted(mute);
+                                        v.set_muted(volume_u8 == 0);
                                         v.set_speed(speed);
                                         v.play();
                                     }
                                     self.video_grade_dirty = true;
                                 } else {
+                                    self.audio = None;
                                     if let Some(d3d) = &mut self.d3d {
                                         d3d.clear_video_texture();
                                     }
@@ -549,7 +595,7 @@ impl EngineRuntime {
                                         let mut player = VideoWallpaperPlayer::new(
                                             &dev,
                                             &video_path,
-                                            mute,
+                                            volume_u8 == 0,
                                             speed,
                                             hw,
                                         )
@@ -567,6 +613,7 @@ impl EngineRuntime {
                                         trim_working_set();
                                     }
                                 }
+                                self.sync_video_audio();
                                 let fps = self.effective_fps_cap(target_fps_req);
                                 let interval_ms = self
                                     .video
@@ -580,6 +627,7 @@ impl EngineRuntime {
                             }
                         }
                         Err(_) => {
+                            self.audio = None;
                             self.video = None;
                         }
                     }
@@ -587,6 +635,7 @@ impl EngineRuntime {
             }
             Some(_) => {
                 // Procedural shader fallback (Zero WebView2).
+                self.audio = None;
                 self.web_helper.stop();
                 self.video = None;
                 if paused {
@@ -647,7 +696,13 @@ impl EngineRuntime {
             let (Some(video), Some(d3d)) = (&mut self.video, &mut self.d3d) else {
                 return;
             };
-            match video.step_frame(d3d, max_fps, res_cap, fit, grade) {
+            let step_res = video.step_frame(d3d, max_fps, res_cap, fit, grade);
+            if video.looped_this_tick {
+                if let Some(a) = &self.audio {
+                    a.seek_100ns(0);
+                }
+            }
+            match step_res {
                 VideoStepResult::PresentedDirect => {
                     self.video_grade_dirty = false;
                     self.telemetry.record_wakeup();
@@ -724,6 +779,7 @@ impl EngineRuntime {
                     self.occluded_since = Some(Instant::now());
                 }
                 if first_pause {
+                    self.audio = None;
                     unsafe {
                         let _ = KillTimer(self.msg_hwnd, TIMER_RENDER);
                     }
@@ -881,6 +937,7 @@ impl EngineRuntime {
             self.desktop_state.mode.as_str().into(),
             backend,
             &web_pids,
+            web_ram_mb,
             monitors,
             comps,
         )
@@ -917,19 +974,26 @@ impl EngineRuntime {
                 self.apply_active_state();
                 EngineResponse::Ok
             }
+            EngineCommand::SetGlobalFps(fps) => {
+                self.config.suspension.global_fps_limit = fps.clamp(15, 60);
+                self.config.sync_profile_from_fps();
+                let _ = self.config.save();
+                self.apply_active_state();
+                EngineResponse::Ok
+            }
             EngineCommand::SetProfile(p) => {
                 self.config.profile = p;
                 match p {
-                    PerformanceProfile::UltraLightweight => {
+                    studio_core::PerformanceProfile::UltraLightweight => {
                         self.config.suspension.global_fps_limit = 15;
                     }
-                    PerformanceProfile::Balanced => {
+                    studio_core::PerformanceProfile::Balanced => {
                         self.config.suspension.global_fps_limit = 30;
                     }
-                    PerformanceProfile::VisualExperience => {
+                    studio_core::PerformanceProfile::VisualExperience => {
                         self.config.suspension.global_fps_limit = 60;
                     }
-                    PerformanceProfile::Custom => {}
+                    studio_core::PerformanceProfile::Custom => {}
                 }
                 let _ = self.config.save();
                 self.apply_active_state();
@@ -952,6 +1016,7 @@ impl EngineRuntime {
                 self.config.engine_paused = false;
                 self.auto_suspended_reason = None;
                 self.occluded_since = None;
+                self.audio = None;
                 self.web_helper.stop();
                 if let Some(d3d) = &mut self.d3d {
                     d3d.clear_video_texture();
@@ -1006,9 +1071,10 @@ impl EngineRuntime {
                                 self.config.suspension.global_fps_limit
                             };
                             let eff_fps = self.effective_fps_cap(req_fps);
+                            let eff_vol = self.effective_volume_0_100();
                             self.web_helper.set_fps(eff_fps);
                             self.web_helper.set_dim(settings.dim_percent);
-                            self.web_helper.set_mute(settings.mute_audio);
+                            self.web_helper.set_volume(eff_vol);
                             self.web_helper.set_filter(&filter);
                             if !self.web_helper.active_dir.as_os_str().is_empty() {
                                 let dir_str = self.web_helper.active_dir.display().to_string();
@@ -1020,10 +1086,26 @@ impl EngineRuntime {
                             }
                         }
                         Some(WallpaperKind::Video) => {
-                            if let Some(v) = &mut self.video {
+                            let req_fps = if settings.fps_cap > 0 {
+                                settings.fps_cap
+                            } else {
+                                self.config.suspension.global_fps_limit
+                            };
+                            let eff_fps = self.effective_fps_cap(req_fps);
+                            let is_muted = self.effective_volume_0_100() == 0;
+                            let new_interval = if let Some(v) = &mut self.video {
                                 v.set_speed(settings.speed);
-                                v.set_muted(settings.mute_audio);
+                                v.set_muted(is_muted);
+                                Some(v.render_interval_ms(eff_fps))
+                            } else {
+                                None
+                            };
+                            if let Some(interval_ms) = new_interval {
+                                unsafe {
+                                    let _ = SetTimer(self.msg_hwnd, TIMER_RENDER, interval_ms, None);
+                                }
                             }
+                            self.sync_video_audio();
                             self.render_wallpaper_tick();
                         }
                         _ => {
@@ -1165,22 +1247,15 @@ impl EngineRuntime {
                     monitor_index: mon_idx,
                 });
             }
-            IDM_PROFILE_ULTRA => {
-                let _ = self.dispatch_command(EngineCommand::SetProfile(
-                    PerformanceProfile::UltraLightweight,
-                ));
+            IDM_FPS_15 => {
+                let _ = self.dispatch_command(EngineCommand::SetGlobalFps(15));
             }
-            IDM_PROFILE_BALANCED => {
-                let _ = self.dispatch_command(EngineCommand::SetProfile(
-                    PerformanceProfile::Balanced,
-                ));
+            IDM_FPS_30 => {
+                let _ = self.dispatch_command(EngineCommand::SetGlobalFps(30));
             }
-            IDM_PROFILE_VISUAL => {
-                let _ = self.dispatch_command(EngineCommand::SetProfile(
-                    PerformanceProfile::VisualExperience,
-                ));
+            IDM_FPS_60 => {
+                let _ = self.dispatch_command(EngineCommand::SetGlobalFps(60));
             }
-            IDM_TRIM_MEMORY => trim_working_set(),
             IDM_EXIT => unsafe { PostQuitMessage(0) },
             _ => {}
         }
@@ -1343,6 +1418,20 @@ unsafe extern "system" fn engine_msg_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_TRAY_REFRESH => {
+            RUNTIME.with(|c| {
+                if let Some(rt) = c.borrow_mut().as_mut() {
+                    let snap = rt.collect_telemetry();
+                    update_fluent_popup_stats(
+                        snap.private_working_set_mb,
+                        snap.cpu_percent,
+                        snap.gpu_percent,
+                        rt.is_effectively_paused(),
+                    );
+                }
+            });
+            LRESULT(0)
+        }
         WM_TRAY_ICON => {
             let ev = lparam.0 as u32;
             if ev == WM_LBUTTONDBLCLK {
@@ -1351,11 +1440,6 @@ unsafe extern "system" fn engine_msg_wnd_proc(
                 RUNTIME.with(|c| {
                     if let Some(rt) = c.borrow_mut().as_mut() {
                         let snap = rt.collect_telemetry();
-                        let pidx = match rt.config.profile {
-                            PerformanceProfile::UltraLightweight => 0,
-                            PerformanceProfile::Balanced => 1,
-                            _ => 2,
-                        };
                         let active_wp = rt.active_wallpaper();
                         let active_name = active_wp
                             .map(|w| w.name.clone())
@@ -1363,16 +1447,20 @@ unsafe extern "system" fn engine_msg_wnd_proc(
                         let has_live = active_wp
                             .map(|w| w.kind != WallpaperKind::StaticImage)
                             .unwrap_or(false);
+                        let active_theme = resolve_active_theme(
+                            &rt.config.active_theme_id,
+                            rt.config.theme_preset,
+                            rt.config.dark_theme,
+                        );
                         let ctx = TrayMenuContext {
                             paused: rt.is_effectively_paused(),
                             has_live_wp: has_live,
                             active_wp_name: active_name,
-                            profile_idx: pidx,
+                            fps_limit: rt.config.suspension.global_fps_limit,
                             ram_mb: snap.private_working_set_mb,
                             cpu_pct: snap.cpu_percent,
                             gpu_pct: snap.gpu_percent,
-                            dark_theme: rt.config.dark_theme,
-                            theme_preset: rt.config.theme_preset,
+                            active_theme,
                             accent_hex: rt.config.accent_hex.clone(),
                         };
                         if let Some(tray) = &rt.tray {
