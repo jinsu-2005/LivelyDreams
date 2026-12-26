@@ -2,7 +2,9 @@ use std::ffi::c_void;
 use studio_core::{BatteryAction, PauseAction, SuspensionConfig};
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
@@ -16,9 +18,10 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowPlacement,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, GWL_EXSTYLE,
-    SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes, GetWindowLongW,
+    GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    IsZoomed, GWL_EXSTYLE, LWA_ALPHA, SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,13 +30,60 @@ pub enum SuspensionDecision {
     Paused { reason: String, release_memory: bool },
 }
 
+const OCCLUSION_COLS: i32 = 16;
+const OCCLUSION_ROWS: usize = 10;
+const OCCLUSION_TOTAL_CELLS: u32 = (OCCLUSION_COLS as u32) * (OCCLUSION_ROWS as u32);
+const OCCLUSION_HIDE_THRESHOLD: u32 = 152; // 152 / 160 = 95% of desktop work area covered
+
 struct OcclusionScanCtx<'a> {
     cfg: &'a SuspensionConfig,
     mon_rect: RECT,
     work_rect: RECT,
     mon_area: f64,
     work_area: f64,
+    /// Stack-allocated 16x10 bitmask (20 bytes, zero heap alloc) tracking union coverage of visible windows.
+    covered_grid: [u16; OCCLUSION_ROWS],
     decision: Option<SuspensionDecision>,
+}
+
+fn mark_grid_coverage(grid: &mut [u16; OCCLUSION_ROWS], win: RECT, work: RECT) -> u32 {
+    let ww = (work.right - work.left).max(1);
+    let wh = (work.bottom - work.top).max(1);
+    let mut count = 0u32;
+    for (row, bits) in grid.iter_mut().enumerate() {
+        let cy = work.top + (((row as i32) * 2 + 1) * wh) / ((OCCLUSION_ROWS as i32) * 2);
+        if cy >= win.top && cy < win.bottom {
+            for col in 0..OCCLUSION_COLS {
+                let cx = work.left + ((col * 2 + 1) * ww) / (OCCLUSION_COLS * 2);
+                if cx >= win.left && cx < win.right {
+                    *bits |= 1u16 << col;
+                }
+            }
+        }
+        count += bits.count_ones();
+    }
+    count
+}
+
+fn visible_window_rect(hwnd: HWND) -> Option<RECT> {
+    let mut wr = RECT::default();
+    let dwm_ok = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut wr as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+    }
+    .is_ok();
+    if dwm_ok && wr.right > wr.left && wr.bottom > wr.top {
+        return Some(wr);
+    }
+    if unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok() && wr.right > wr.left && wr.bottom > wr.top {
+        Some(wr)
+    } else {
+        None
+    }
 }
 
 fn rect_coverage(win: RECT, target: RECT, target_area: f64) -> f64 {
@@ -90,14 +140,23 @@ unsafe extern "system" fn enum_occlusion_cb(hwnd: HWND, lparam: LPARAM) -> BOOL 
     }
 
     let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-    if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+    if (ex_style & WS_EX_TOOLWINDOW.0) != 0 || (ex_style & WS_EX_TRANSPARENT.0) != 0 {
         return BOOL(1);
+    }
+    if (ex_style & WS_EX_LAYERED.0) != 0 {
+        let mut alpha = 255u8;
+        let mut flags = windows::Win32::UI::WindowsAndMessaging::LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        if GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+            && (flags.0 & LWA_ALPHA.0) != 0
+            && alpha < 220
+        {
+            return BOOL(1);
+        }
     }
 
-    let mut wr = RECT::default();
-    if GetWindowRect(hwnd, &mut wr).is_err() {
+    let Some(wr) = visible_window_rect(hwnd) else {
         return BOOL(1);
-    }
+    };
     let ww = wr.right - wr.left;
     let wh = wr.bottom - wr.top;
     if ww < 120 || wh < 120 {
@@ -112,7 +171,7 @@ unsafe extern "system" fn enum_occlusion_cb(hwnd: HWND, lparam: LPARAM) -> BOOL 
     }
 
     let mon_cov = rect_coverage(wr, ctx.mon_rect, ctx.mon_area);
-    if mon_cov < 0.35 {
+    if mon_cov < 0.08 {
         return BOOL(1);
     }
     let work_cov = rect_coverage(wr, ctx.work_rect, ctx.work_area);
@@ -155,14 +214,23 @@ unsafe extern "system" fn enum_occlusion_cb(hwnd: HWND, lparam: LPARAM) -> BOOL 
         return BOOL(0);
     }
 
-    if ctx.cfg.focused_app_pause == PauseAction::PauseMaximized
-        && ((is_maximized && work_cov >= 0.65) || work_cov >= 0.90)
-    {
-        ctx.decision = Some(SuspensionDecision::Paused {
-            reason: "Maximized Window".into(),
-            release_memory: false,
-        });
-        return BOOL(0);
+    if ctx.cfg.focused_app_pause == PauseAction::PauseMaximized {
+        if (is_maximized && work_cov >= 0.65) || work_cov >= 0.90 {
+            ctx.decision = Some(SuspensionDecision::Paused {
+                reason: "Maximized Window".into(),
+                release_memory: false,
+            });
+            return BOOL(0);
+        }
+        // Multi-window coverage (e.g. 2 snapped side-by-side windows covering 100% of desktop)
+        let covered = mark_grid_coverage(&mut ctx.covered_grid, wr, ctx.work_rect);
+        if covered >= OCCLUSION_HIDE_THRESHOLD && covered <= OCCLUSION_TOTAL_CELLS {
+            ctx.decision = Some(SuspensionDecision::Paused {
+                reason: "Desktop Covered".into(),
+                release_memory: false,
+            });
+            return BOOL(0);
+        }
     }
 
     BOOL(1)
@@ -245,6 +313,7 @@ pub fn evaluate_suspension(
         work_rect,
         mon_area,
         work_area,
+        covered_grid: [0u16; OCCLUSION_ROWS],
         decision: None,
     };
     unsafe {
@@ -312,12 +381,21 @@ fn is_desktop_shell_window(hwnd: HWND) -> bool {
             | "XamlExplorerHostIslandWindow"
             | "TopLevelWindowForOverflowXamlIsland"
             | "NotifyIconOverflowWindow"
+            | "TaskListThumbnailWnd"
+            | "ForegroundStaging"
+            | "ApplicationManager_DesktopShellWindow"
+            | "Shell_LightDismissOverlay"
+            | "DV2ControlHost"
             | "Microsoft-Windows-SnipperToolbar"
             | "ScreenClippingHost"
+            | "EdgeUiInputTopWndClass"
     )
 }
 
 pub fn is_ignored_overlay_exe(exe: &str) -> bool {
+    // NOTE: Do NOT ignore `explorer.exe` here — File Explorer (`CabinetWClass`) runs inside
+    // `explorer.exe` and MUST pause the wallpaper when maximized or covering the desktop!
+    // Desktop/taskbar shell chrome is already filtered by class name in `is_desktop_shell_window`.
     matches!(
         exe.to_ascii_lowercase().as_str(),
         "screenclippinghost.exe"
@@ -330,7 +408,6 @@ pub fn is_ignored_overlay_exe(exe: &str) -> bool {
             | "textinputhost.exe"
             | "gamebar.exe"
             | "gamebarftserver.exe"
-            | "explorer.exe"
             | "sharex.exe"
             | "lightshot.exe"
             | "greenshot.exe"
@@ -362,4 +439,33 @@ fn foreground_exe_name(hwnd: HWND) -> Option<String> {
     }
     let full = String::from_utf16_lossy(&buf[..len as usize]);
     full.rsplit('\\').next().map(|s| s.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_explorer_is_not_ignored_as_overlay() {
+        assert!(!is_ignored_overlay_exe("explorer.exe"));
+        assert!(!is_ignored_overlay_exe("EXPLORER.EXE"));
+        assert!(is_ignored_overlay_exe("SearchHost.exe"));
+        assert!(is_ignored_overlay_exe("SnippingTool.exe"));
+    }
+
+    #[test]
+    fn occlusion_grid_detects_side_by_side_snapped_windows() {
+        let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+        let left_half = RECT { left: 0, top: 0, right: 960, bottom: 1032 };
+        let right_half = RECT { left: 960, top: 0, right: 1920, bottom: 1032 };
+        let mut grid = [0u16; OCCLUSION_ROWS];
+
+        let cov1 = mark_grid_coverage(&mut grid, left_half, work);
+        assert_eq!(cov1, 80); // 50% covered — desktop still visible!
+        assert!(cov1 < OCCLUSION_HIDE_THRESHOLD);
+
+        let cov2 = mark_grid_coverage(&mut grid, right_half, work);
+        assert_eq!(cov2, OCCLUSION_TOTAL_CELLS); // 100% covered — pause to 0% GPU!
+        assert!(cov2 >= OCCLUSION_HIDE_THRESHOLD);
+    }
 }

@@ -7,6 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
+#[cfg(test)]
+pub(crate) static HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub const APP_WORKING_NAME: &str = "LivelyDreams";
 pub const APP_TAGLINE: &str = "Ultra-Lightweight Live Wallpapers for Windows";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -332,6 +335,10 @@ pub struct LivelyPropDef {
     pub folder: String,
 }
 
+/// Sentinel FPS cap value meaning "match the wallpaper's native/original frame rate"
+/// (bypasses `global_fps_limit`, while still respecting battery throttle when unplugged).
+pub const FPS_CAP_NATIVE: u32 = 255;
+
 /// Isolated per-wallpaper customization (color grade, speed, fit, audio, and `LivelyProperties.json` overrides).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WallpaperCustomSettings {
@@ -339,7 +346,7 @@ pub struct WallpaperCustomSettings {
     pub fit: FitMode,
     #[serde(default = "default_speed")]
     pub speed: f32,
-    /// `0` means follow global FPS limit; otherwise `15`/`24`/`30`/`60`.
+    /// `0` = follow global FPS limit; `FPS_CAP_NATIVE` (255) = match original video FPS; otherwise `15`/`24`/`30`/`60`.
     #[serde(default)]
     pub fps_cap: u32,
     #[serde(default)]
@@ -735,6 +742,9 @@ pub struct AppConfig {
     pub show_tray_icon: bool,
     #[serde(default = "default_true")]
     pub show_resource_stats: bool,
+    /// Condensed icon-only left sidebar rail toggle (persisted across launches).
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
     pub monitor_mode: MonitorTopologyMode,
     pub active_layout_id: String,
     #[serde(default = "library::discover_default_folders")]
@@ -779,6 +789,7 @@ impl Default for AppConfig {
             exit_studio_to_zero_mb: true,
             show_tray_icon: true,
             show_resource_stats: true,
+            sidebar_collapsed: false,
             monitor_mode: MonitorTopologyMode::Independent,
             active_layout_id: "obsidian-focus".into(),
             wallpaper_folders,

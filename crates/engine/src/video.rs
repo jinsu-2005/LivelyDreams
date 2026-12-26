@@ -356,8 +356,8 @@ impl VideoWallpaperPlayer {
         let target_fps = self
             .budgeted_src_fps()
             .min(max_fps.max(1) as f32)
-            .clamp(4.0, 60.0);
-        ((1000.0 / target_fps).floor() as u32).clamp(16, 250)
+            .clamp(4.0, 120.0);
+        ((1000.0 / target_fps).floor() as u32).clamp(8, 250)
     }
 
     /// Reads and presents/uploads the next DXVA NV12 frame according to `max_fps` & `speed`.
@@ -382,7 +382,7 @@ impl VideoWallpaperPlayer {
 
         let pixels_per_frame = (self.active_width.max(1) as u64) * (self.active_height.max(1) as u64);
         let effective_src_fps = self.budgeted_src_fps();
-        let present_fps = effective_src_fps.min(max_fps.max(1) as f32).clamp(1.0, 60.0);
+        let present_fps = effective_src_fps.min(max_fps.max(1) as f32).clamp(1.0, 120.0);
         let frame_interval = 1.0 / present_fps;
 
         let mut frames_to_advance: u32 = 1;

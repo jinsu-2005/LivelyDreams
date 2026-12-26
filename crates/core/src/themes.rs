@@ -389,6 +389,7 @@ mod tests {
 
     #[test]
     fn installs_loads_and_deletes_custom_theme() {
+        let _env_guard = crate::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut custom = builtin_themes().into_iter().find(|t| t.id == "nord-frost").unwrap();
         custom.id = "test-catppuccin-temp".into();
         custom.name = "Test Catppuccin".into();

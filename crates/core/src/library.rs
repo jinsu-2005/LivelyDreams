@@ -3223,6 +3223,7 @@ Wallpaper({
 
     #[test]
     fn creates_clean_deduplicated_package_dirs_and_self_heals_web_manifest() {
+        let _env_guard = crate::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join("ld_core_pkg_naming_test");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();

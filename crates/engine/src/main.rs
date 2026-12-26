@@ -23,7 +23,7 @@ use std::time::Instant;
 use studio_core::themes::resolve_active_theme;
 use studio_core::{
     AppConfig, BatteryAction, ComponentUsage, FitMode, PlaylistSource, WallpaperCustomSettings,
-    WallpaperKind, WebInputMode, APP_VERSION,
+    WallpaperKind, WebInputMode, APP_VERSION, FPS_CAP_NATIVE,
 };
 use studio_ipc::{EngineCommand, EngineResponse};
 use suspension::{evaluate_suspension, is_on_battery, trim_working_set, SuspensionDecision};
@@ -35,28 +35,32 @@ use tray::{
 };
 use video::{VideoStepResult, VideoWallpaperPlayer};
 use web_helper::WebHelperManager;
-use windows::core::{w, GUID, PCWSTR};
+use windows::core::{w, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+    CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
     RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
     POWERBROADCAST_SETTING,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, ShowWindow,
-    TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, MSG, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, SW_HIDE, SW_SHOWNOACTIVATE,
-    WM_APP, WM_COMMAND, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_POWERBROADCAST,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    AllowSetForegroundWindow, BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, EnumWindows, GetMessageW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, MSG,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WM_APP, WM_COMMAND, WM_DISPLAYCHANGE, WM_ERASEBKGND,
+    WM_LBUTTONDBLCLK, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const GUID_CONSOLE_DISPLAY_STATE: GUID =
@@ -575,6 +579,7 @@ impl EngineRuntime {
                                 self.config.suspension.web_mouse_input == WebInputMode::MouseMove;
                             let audio_reactive = self.config.suspension.audio_reactive_input;
                             let disk_cache = false;
+                            let web_fps = eff_fps.min(60);
                             let _ = self.web_helper.start_or_update(
                                 &w.id,
                                 &dir,
@@ -587,7 +592,7 @@ impl EngineRuntime {
                                 volume_u8,
                                 mouse_input,
                                 disk_cache,
-                                eff_fps,
+                                web_fps,
                                 speed,
                                 audio_reactive,
                                 &css_filter,
@@ -742,7 +747,11 @@ impl EngineRuntime {
     }
 
     fn effective_fps_cap(&self, requested_fps: u32) -> u32 {
-        let base = requested_fps.clamp(10, 60);
+        let base = if requested_fps == FPS_CAP_NATIVE {
+            120
+        } else {
+            requested_fps.clamp(10, 60)
+        };
         let battery_capped = if self.config.suspension.battery_action == BatteryAction::Throttle15Fps
             && is_on_battery()
         {
@@ -750,7 +759,7 @@ impl EngineRuntime {
         } else {
             base
         };
-        battery_capped.clamp(10, 60)
+        battery_capped.clamp(10, 120)
     }
 
     fn render_wallpaper_tick(&mut self) {
@@ -1179,7 +1188,11 @@ impl EngineRuntime {
                 EngineResponse::Ok
             }
             EngineCommand::SetGlobalFps(fps) => {
-                self.config.suspension.global_fps_limit = fps.clamp(15, 60);
+                self.config.suspension.global_fps_limit = if fps == FPS_CAP_NATIVE {
+                    FPS_CAP_NATIVE
+                } else {
+                    fps.clamp(15, 60)
+                };
                 self.config.sync_profile_from_fps();
                 let _ = self.config.save();
                 self.apply_active_state();
@@ -1274,7 +1287,7 @@ impl EngineRuntime {
                             };
                             let eff_fps = self.effective_fps_cap(req_fps);
                             let eff_vol = self.effective_volume_0_100();
-                            self.web_helper.set_fps(eff_fps);
+                            self.web_helper.set_fps(eff_fps.min(60));
                             self.web_helper.set_speed(settings.speed);
                             self.web_helper.set_audio_reactive(self.config.suspension.audio_reactive_input);
                             self.web_helper.set_dim(settings.dim_percent);
@@ -1492,7 +1505,69 @@ impl EngineRuntime {
     }
 }
 
+unsafe extern "system" fn find_studio_hwnd_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let target = &mut *(lparam.0 as *mut Option<(HWND, u32)>);
+    let mut title = [0u16; 64];
+    let tlen = GetWindowTextW(hwnd, &mut title) as usize;
+    if tlen == 0 || String::from_utf16_lossy(&title[..tlen]) != "LivelyDreams" {
+        return BOOL(1);
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 {
+        return BOOL(1);
+    }
+    if let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+        let mut path_buf = [0u16; 260];
+        let mut len = path_buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            proc_h,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(path_buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(proc_h);
+        if ok && len > 0 {
+            let full = String::from_utf16_lossy(&path_buf[..len as usize]);
+            let exe = full.rsplit('\\').next().unwrap_or("");
+            if exe.eq_ignore_ascii_case("livelydreams.exe") || exe.eq_ignore_ascii_case("studio.exe")
+            {
+                *target = Some((hwnd, pid));
+                return BOOL(0);
+            }
+        }
+    }
+    BOOL(1)
+}
+
+fn focus_existing_studio_window() -> bool {
+    let mut found: Option<(HWND, u32)> = None;
+    unsafe {
+        let _ = EnumWindows(
+            Some(find_studio_hwnd_cb),
+            LPARAM(&mut found as *mut Option<(HWND, u32)> as isize),
+        );
+        if let Some((hwnd, pid)) = found {
+            let _ = AllowSetForegroundWindow(pid);
+            let cmd = if IsIconic(hwnd).as_bool() {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            };
+            let _ = ShowWindow(hwnd, cmd);
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            return true;
+        }
+    }
+    false
+}
+
 fn launch_studio_exe() {
+    if focus_existing_studio_window() {
+        return;
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for name in ["LivelyDreams.exe", "studio.exe"] {

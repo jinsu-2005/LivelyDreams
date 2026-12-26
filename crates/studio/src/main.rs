@@ -34,7 +34,7 @@ use studio_core::{
     move_library_directory_with_progress, thumb_cache_dir, AppConfig, AppIconStyle,
     BatteryAction, FitMode, LivelyPropDef, LivelyPropKind, MonitorTopologyMode, PauseAction,
     PlaylistSource, PropValue, WallpaperCustomSettings, WallpaperEntry, WallpaperKind,
-    WebInputMode, APP_USER_MODEL_ID, APP_VERSION, STORE_PRODUCT_ID,
+    WebInputMode, APP_USER_MODEL_ID, APP_VERSION, FPS_CAP_NATIVE, STORE_PRODUCT_ID,
 };
 use studio_ipc::pipe::send_command;
 use studio_ipc::{EngineCommand, EngineResponse};
@@ -48,8 +48,10 @@ use transcode::{
     OptimizePreset, OptimizeRequest,
 };
 use watcher::{open_and_select_in_explorer, LibraryWatcher};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
     DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -63,11 +65,16 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_SET_VALUE,
     REG_SZ,
 };
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetSystemMetrics, IsIconic, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL,
-    IMAGE_ICON, LR_SHARED, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_SHOWNORMAL,
-    WM_SETICON,
+    AllowSetForegroundWindow, BringWindowToTop, EnumWindows, FindWindowW, GetSystemMetrics,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, LoadImageW, SendMessageW,
+    SetForegroundWindow, ShowWindow, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, SM_CXICON,
+    SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_SETICON,
 };
 
 slint::include_modules!();
@@ -165,7 +172,93 @@ struct TelemetryUiCache {
     last_components: Vec<(String, String, String, String)>,
 }
 
+struct SingleInstanceGuard(HANDLE);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0.0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn find_existing_studio_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let target = &mut *(lparam.0 as *mut Option<(HWND, u32)>);
+    let mut title = [0u16; 64];
+    let tlen = GetWindowTextW(hwnd, &mut title) as usize;
+    if tlen == 0 || String::from_utf16_lossy(&title[..tlen]) != "LivelyDreams" {
+        return BOOL(1);
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 || pid == std::process::id() {
+        return BOOL(1);
+    }
+    if let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+        let mut path_buf = [0u16; 260];
+        let mut len = path_buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            proc_h,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(path_buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(proc_h);
+        if ok && len > 0 {
+            let full = String::from_utf16_lossy(&path_buf[..len as usize]);
+            let exe = full.rsplit('\\').next().unwrap_or("");
+            if exe.eq_ignore_ascii_case("livelydreams.exe") || exe.eq_ignore_ascii_case("studio.exe")
+            {
+                *target = Some((hwnd, pid));
+                return BOOL(0);
+            }
+        }
+    }
+    BOOL(1)
+}
+
+fn focus_existing_studio_window() -> bool {
+    let mut found: Option<(HWND, u32)> = None;
+    unsafe {
+        let _ = EnumWindows(
+            Some(find_existing_studio_cb),
+            LPARAM(&mut found as *mut Option<(HWND, u32)> as isize),
+        );
+        if let Some((hwnd, pid)) = found {
+            let _ = AllowSetForegroundWindow(pid);
+            let cmd = if IsIconic(hwnd).as_bool() {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            };
+            let _ = ShowWindow(hwnd, cmd);
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            return true;
+        }
+    }
+    false
+}
+
+fn acquire_studio_single_instance() -> Option<SingleInstanceGuard> {
+    unsafe {
+        let handle = CreateMutexW(None, true, w!("Local\\LivelyDreamsStudioSingleton")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
+            let _ = focus_existing_studio_window();
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
+    let Some(_single_instance) = acquire_studio_single_instance() else {
+        return Ok(());
+    };
     set_process_app_user_model_id();
     let initial_cfg = AppConfig::load_or_default();
 
@@ -1705,6 +1798,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 2 => 24,
                 3 => 30,
                 4 => 60,
+                5 => FPS_CAP_NATIVE,
                 _ => 0,
             };
             let settings = {
@@ -1966,6 +2060,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                     let _ = std::fs::remove_file(&src);
                                     if std::fs::rename(&tmp_out, &src).is_ok() {
                                         let res_lbl = format!("{}×{}", info.width, info.height);
+                                        let fps_int = info.fps.round().clamp(1.0, 120.0) as u32;
                                         let codec_lbl = format!("MP4 · DXVA · {:.1} MB", info.size_mb);
                                         {
                                             let mut c = br.cfg.borrow_mut();
@@ -1974,6 +2069,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                             {
                                                 entry.resolution = res_lbl.clone();
                                                 entry.codec_label = codec_lbl.clone();
+                                                entry.default_fps = fps_int;
                                                 if let Ok(raw) =
                                                     std::fs::read_to_string(pkg_dir.join("manifest.json"))
                                                 {
@@ -1999,7 +2095,10 @@ fn main() -> Result<(), slint::PlatformError> {
                                             let _ = send_command(&EngineCommand::SetPaused(false));
                                         }
                                         ui.set_cust_can_optimize_hd(false);
-                                        ui.set_cust_wp_meta(format!("{codec_lbl} · {res_lbl}").into());
+                                        ui.set_cust_native_fps(fps_int as i32);
+                                        ui.set_cust_wp_meta(
+                                            format!("{codec_lbl} · {res_lbl} · {fps_int} FPS").into(),
+                                        );
                                         rebuild_gallery_model(
                                             &ui,
                                             &br.cfg.borrow(),
@@ -2391,6 +2490,15 @@ fn main() -> Result<(), slint::PlatformError> {
                     refresh_telemetry(&ui, &mut telem_cache.borrow_mut(), true);
                 }
             }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        ui.on_toggle_sidebar_collapsed(move |collapsed| {
+            let mut c = cfg.borrow_mut();
+            c.sidebar_collapsed = collapsed;
+            let _ = c.save();
         });
     }
 
@@ -2919,6 +3027,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         0 => 15,
                         1 => 24,
                         3 => 60,
+                        4 => FPS_CAP_NATIVE,
                         _ => 30,
                     };
                     let mut c = cfg.borrow_mut();
@@ -3317,6 +3426,7 @@ fn sync_ui_from_config(ui: &AppWindow, cfg: &AppConfig, cache: &mut StudioCache)
     ui.set_engine_paused(cfg.engine_paused);
     ui.set_start_with_windows(cfg.start_engine_with_windows);
     ui.set_show_resource_stats(cfg.show_resource_stats);
+    ui.set_sidebar_collapsed(cfg.sidebar_collapsed);
     ui.set_audio_reactive_input(cfg.suspension.audio_reactive_input);
     ui.set_playlist_enabled(cfg.playlist.enabled);
     ui.set_playlist_source_index(match cfg.playlist.source {
@@ -3385,6 +3495,7 @@ fn sync_ui_from_config(ui: &AppWindow, cfg: &AppConfig, cache: &mut StudioCache)
         BatteryAction::KeepPlaying => 2,
     });
     ui.set_global_fps_index(match cfg.suspension.global_fps_limit {
+        FPS_CAP_NATIVE => 4,
         0..=18 => 0,
         19..=26 => 1,
         27..=45 => 2,
@@ -3602,7 +3713,32 @@ fn open_customize_for_wp(
     ui.set_cust_is_web(wp.kind == WallpaperKind::WebHelper);
     ui.set_cust_wp_id(wp.id.clone().into());
     ui.set_cust_wp_name(wp.name.clone().into());
-    ui.set_cust_wp_meta(format!("{} · {}", wp.codec_label, wp.resolution).into());
+    let (meta_str, native_fps_i, probed_res_high) = if wp.kind == WallpaperKind::Video {
+        if let Some(info) = probe_video_info(Path::new(&wp.source)) {
+            let fps_i = info.fps.round().clamp(1.0, 120.0) as i32;
+            let ext_tag = Path::new(&wp.source)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_uppercase())
+                .unwrap_or_else(|| "MP4".into());
+            let meta = format!(
+                "{ext_tag} · DXVA · {}×{} · {} FPS · {:.1} MB",
+                info.width, info.height, fps_i, info.size_mb
+            );
+            (meta, fps_i, Some(info.width > 1920 || info.height > 1080))
+        } else {
+            let fallback_fps = if wp.default_fps > 0 { wp.default_fps as i32 } else { 30 };
+            (
+                format!("{} · {} · {} FPS", wp.codec_label, wp.resolution, fallback_fps),
+                fallback_fps,
+                None,
+            )
+        }
+    } else {
+        (format!("{} · {}", wp.codec_label, wp.resolution), 0, None)
+    };
+    ui.set_cust_wp_meta(meta_str.into());
+    ui.set_cust_native_fps(native_fps_i);
     ui.set_cust_saturation(s.saturation_percent as i32);
     ui.set_cust_hue(s.hue_degrees as i32);
     ui.set_cust_brightness(s.brightness_percent as i32);
@@ -3621,6 +3757,7 @@ fn open_customize_for_wp(
         24 => 2,
         30 => 3,
         60 => 4,
+        FPS_CAP_NATIVE => 5,
         _ => 0,
     });
     let has_audio = match wp.kind {
@@ -3633,11 +3770,13 @@ fn open_customize_for_wp(
     let res_low = wp.resolution.to_ascii_lowercase();
     let can_opt = wp.kind == WallpaperKind::Video
         && wp.managed
-        && (res_low.contains("3840")
-            || res_low.contains("2160")
-            || res_low.contains("4k")
-            || res_low.contains("2560")
-            || res_low.contains("1440"));
+        && probed_res_high.unwrap_or_else(|| {
+            res_low.contains("3840")
+                || res_low.contains("2160")
+                || res_low.contains("4k")
+                || res_low.contains("2560")
+                || res_low.contains("1440")
+        });
     ui.set_cust_can_optimize_hd(can_opt);
     ui.set_cust_optimizing_hd(false);
 

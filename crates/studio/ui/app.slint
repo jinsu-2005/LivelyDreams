@@ -862,14 +862,17 @@ component SubNavButton inherits Rectangle {
     in property <string> label;
     in property <string> icon-path;
     in property <bool> selected: false;
+    in property <bool> collapsed: false;
     callback clicked();
+    callback tooltip-hover(bool, string, length);
 
     height: 32px;
     border-radius: 7px;
+    clip: true;
     background: selected ? Theme.accent-soft : (ta.has-hover ? Theme.bg-hover.with-alpha(0.75) : transparent);
 
     if selected: Rectangle {
-        x: 12px;
+        x: root.collapsed ? 3px : 12px;
         y: 8px;
         width: 2.5px;
         height: 16px;
@@ -877,43 +880,50 @@ component SubNavButton inherits Rectangle {
         background: Theme.accent-ui;
     }
 
-    HorizontalLayout {
-        padding-left: 24px;
-        padding-right: 10px;
-        spacing: 9px;
-
-        Rectangle {
+    Rectangle {
+        x: root.collapsed ? (parent.width - 14px) / 2 : 24px;
+        y: 9px;
+        width: 14px;
+        height: 14px;
+        Path {
             width: 14px;
             height: 14px;
-            y: 9px;
-            Path {
-                width: 14px;
-                height: 14px;
-                viewbox-x: 0;
-                viewbox-y: 0;
-                viewbox-width: 24;
-                viewbox-height: 24;
-                commands: root.icon-path;
-                stroke: selected ? Theme.accent-ui : (ta.has-hover ? Theme.text-primary : Theme.text-muted);
-                stroke-width: 1.8px;
-                fill: transparent;
-            }
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: root.icon-path;
+            stroke: selected ? Theme.accent-ui : (ta.has-hover ? Theme.text-primary : Theme.text-muted);
+            stroke-width: 1.8px;
+            fill: transparent;
         }
+    }
 
-        Text {
-            text: root.label;
-            color: selected ? Theme.text-primary : (ta.has-hover ? Theme.text-primary : Theme.text-secondary);
-            font-size: 12px;
-            font-weight: selected ? 600 : 500;
-            vertical-alignment: center;
-            overflow: elide;
-            horizontal-stretch: 1;
-        }
+    if !root.collapsed: Text {
+        x: 47px;
+        y: 0px;
+        width: max(0px, parent.width - 57px);
+        height: 100%;
+        text: root.label;
+        color: selected ? Theme.text-primary : (ta.has-hover ? Theme.text-primary : Theme.text-secondary);
+        font-size: 12px;
+        font-weight: selected ? 600 : 500;
+        vertical-alignment: center;
+        overflow: elide;
     }
 
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed has-hover => {
+            if (root.collapsed) {
+                root.tooltip-hover(
+                    self.has-hover,
+                    root.label,
+                    root.absolute-position.y + (root.height - 26px) / 2
+                );
+            }
+        }
     }
 }
 
@@ -1194,14 +1204,18 @@ component NavButton inherits Rectangle {
     in property <string> label;
     in property <string> icon-path;
     in property <string> badge: "";
+    in property <string> tooltip-text: "";
     in property <bool> selected: false;
+    in property <bool> collapsed: false;
     in property <bool> show-dot: false;
     in property <bool> expandable: false;
     in property <bool> expanded: false;
     callback clicked();
+    callback tooltip-hover(bool, string, length);
 
     height: 38px;
     border-radius: 9px;
+    clip: true;
     background: selected ? Theme.accent-soft : (ta.has-hover ? Theme.bg-hover.with-alpha(0.75) : transparent);
 
     if selected: Rectangle {
@@ -1213,28 +1227,40 @@ component NavButton inherits Rectangle {
         background: Theme.accent-ui;
     }
 
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 10px;
-        spacing: 10px;
-
-        Rectangle {
+    Rectangle {
+        x: root.collapsed ? (parent.width - 16px) / 2 : 13px;
+        y: 11px;
+        width: 16px;
+        height: 16px;
+        Path {
             width: 16px;
             height: 16px;
-            y: 11px;
-            Path {
-                width: 16px;
-                height: 16px;
-                viewbox-x: 0;
-                viewbox-y: 0;
-                viewbox-width: 24;
-                viewbox-height: 24;
-                commands: root.icon-path;
-                stroke: selected ? Theme.accent-ui : (ta.has-hover ? Theme.text-primary : Theme.text-secondary);
-                stroke-width: 1.8px;
-                fill: transparent;
-            }
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: root.icon-path;
+            stroke: selected ? Theme.accent-ui : (ta.has-hover ? Theme.text-primary : Theme.text-secondary);
+            stroke-width: 1.8px;
+            fill: transparent;
         }
+    }
+
+    if root.collapsed && root.show-dot: Rectangle {
+        x: parent.width - 11px;
+        y: 7px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.brand-coral;
+    }
+
+    if !root.collapsed: HorizontalLayout {
+        x: 39px;
+        y: 0px;
+        width: max(0px, parent.width - 49px);
+        height: 100%;
+        spacing: 8px;
 
         Text {
             text: root.label;
@@ -1242,6 +1268,7 @@ component NavButton inherits Rectangle {
             font-size: 13px;
             font-weight: selected ? 600 : 500;
             vertical-alignment: center;
+            overflow: elide;
             horizontal-stretch: 1;
         }
 
@@ -1299,6 +1326,15 @@ component NavButton inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed has-hover => {
+            if (root.collapsed) {
+                root.tooltip-hover(
+                    self.has-hover,
+                    root.tooltip-text != "" ? root.tooltip-text : root.label,
+                    root.absolute-position.y + (root.height - 26px) / 2
+                );
+            }
+        }
     }
 }
 
@@ -1640,6 +1676,9 @@ export component AppWindow inherits Window {
     in-out property <bool> toast-hovered: false;
     in-out property <string> competing-app: "";
 
+    // Navigation & Theme
+    in-out property <bool> sidebar-collapsed: false;
+    in-out property <bool> tooltip-align-left: false;
     // Top-layer Clamped Tooltip Overlay (never clipped or obscured by ScrollView!)
     in-out property <bool> tooltip-visible: false;
     in-out property <string> tooltip-text: "";
@@ -1729,6 +1768,7 @@ export component AppWindow inherits Window {
     in-out property <int> cust-dim: 0;
     in-out property <int> cust-fit-index: 0;
     in-out property <int> cust-fps-index: 0;
+    in-out property <int> cust-native-fps: 0;
     in-out property <bool> cust-has-audio: false;
     in-out property <bool> cust-mute: true;
     in-out property <bool> cust-can-optimize-hd: false;
@@ -1872,12 +1912,26 @@ export component AppWindow inherits Window {
     callback check-updates(string);
     callback open-url(string);
     callback copy-diagnostics();
+    callback toggle-sidebar-collapsed(bool);
     callback picker-chosen(string, int);
 
     function show-tooltip(vis: bool, txt: string, tx: length, ty: length) {
         if (vis && txt != "") {
+            root.tooltip-align-left = false;
             root.tooltip-text = txt;
             root.tooltip-x = tx;
+            root.tooltip-y = ty;
+            root.tooltip-visible = true;
+        } else if (!vis && root.tooltip-text == txt) {
+            root.tooltip-visible = false;
+        }
+    }
+
+    function show-rail-tooltip(vis: bool, txt: string, ty: length) {
+        if (vis && txt != "") {
+            root.tooltip-align-left = true;
+            root.tooltip-text = txt;
+            root.tooltip-x = 68px;
             root.tooltip-y = ty;
             root.tooltip-visible = true;
         } else if (!vis && root.tooltip-text == txt) {
@@ -1930,10 +1984,12 @@ export component AppWindow inherits Window {
         width: 100%;
         height: 100%;
 
-        // ==================== LEFT NAVIGATION RAIL ====================
+        // ==================== LEFT NAVIGATION RAIL (Collapsible Hamburger Icon Rail) ====================
         Rectangle {
-            width: 222px;
+            width: root.sidebar-collapsed ? 60px : 220px;
             background: Theme.bg-rail;
+            clip: true;
+            animate width { duration: 170ms; easing: ease-out; }
 
             Rectangle {
                 x: parent.width - 1px;
@@ -1944,28 +2000,54 @@ export component AppWindow inherits Window {
             }
 
             VerticalLayout {
-                padding: 12px;
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+                padding: root.sidebar-collapsed ? 10px : 12px;
                 spacing: 8px;
 
-                // ===== SECTION 1: FIXED BRANDING HEADER =====
+                // ===== SECTION 1: HAMBURGER CONDENSE / EXPAND TOGGLE =====
                 HorizontalLayout {
-                    padding-left: 6px;
-                    padding-top: 4px;
-                    padding-bottom: 6px;
-                    spacing: 10px;
+                    height: 38px;
+                    alignment: start;
 
-                    Image {
-                        source: root.active-app-icon;
-                        width: 32px;
-                        height: 32px;
-                        image-fit: contain;
-                    }
+                    ham-btn := Rectangle {
+                        width: 40px;
+                        height: 38px;
+                        border-radius: 9px;
+                        background: ham-ta.has-hover ? Theme.bg-hover.with-alpha(0.85) : transparent;
 
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 1px;
-                        Text { text: "LivelyDreams"; color: Theme.text-primary; font-size: 14.5px; font-weight: 700; }
-                        Text { text: root.app-version; color: Theme.text-muted; font-size: 10.5px; }
+                        Path {
+                            x: (parent.width - 16px) / 2;
+                            y: (parent.height - 16px) / 2;
+                            width: 16px;
+                            height: 16px;
+                            viewbox-x: 0;
+                            viewbox-y: 0;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M4 7h16 M4 12h16 M4 17h16";
+                            stroke: ham-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+                            stroke-width: 2px;
+                            fill: transparent;
+                        }
+
+                        ham-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.tooltip-visible = false;
+                                root.sidebar-collapsed = !root.sidebar-collapsed;
+                                root.toggle-sidebar-collapsed(root.sidebar-collapsed);
+                            }
+                            changed has-hover => {
+                                root.show-rail-tooltip(
+                                    self.has-hover,
+                                    root.sidebar-collapsed ? "Expand Sidebar" : "Collapse Sidebar",
+                                    ham-btn.absolute-position.y + 6px
+                                );
+                            }
+                        }
                     }
                 }
 
@@ -1973,7 +2055,7 @@ export component AppWindow inherits Window {
                 FluentScrollArea {
                     vertical-stretch: 1;
                     min-height: 0px;
-                    scrollbar-gutter: 6px;
+                    scrollbar-gutter: root.sidebar-collapsed ? 0px : 6px;
                     bar-width: 4px;
                     content-padding-bottom: 4px;
 
@@ -1984,20 +2066,24 @@ export component AppWindow inherits Window {
                         // 0. Wallpapers
                         NavButton {
                             label: "Wallpapers";
+                            tooltip-text: root.wp-total-count > 0 ? ("Wallpapers (" + root.wp-total-count + ")") : "Wallpapers";
                             icon-path: "M3 5h18v14H3z M8.5 10.5a1.5 1.5 0 1 0 0-.01 M21 16l-5-5-6 6-2-2-5 4";
                             badge: root.wp-total-count > 0 ? ("" + root.wp-total-count) : "";
+                            collapsed: root.sidebar-collapsed;
                             selected: root.active-nav == 0;
                             clicked => {
                                 root.picker-open = false;
                                 root.ctx-menu-open = false;
                                 root.active-nav = 0;
                             }
+                            tooltip-hover(v, t, ty) => { root.show-rail-tooltip(v, t, ty); }
                         }
 
                         // 1. Online Discover (Wallpapers & App Themes)
                         NavButton {
                             label: "Discover";
                             icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z";
+                            collapsed: root.sidebar-collapsed;
                             selected: root.active-nav == 1;
                             clicked => {
                                 root.picker-open = false;
@@ -2005,12 +2091,14 @@ export component AppWindow inherits Window {
                                 root.active-nav = 1;
                                 root.refresh-discover();
                             }
+                            tooltip-hover(v, t, ty) => { root.show-rail-tooltip(v, t, ty); }
                         }
 
-                        // 2. Expandable Settings Tree (smooth animated expand/collapse!)
+                        // 2. Expandable Settings Tree (smooth animated expand/collapse in both modes!)
                         NavButton {
                             label: "Settings";
                             icon-path: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
+                            collapsed: root.sidebar-collapsed;
                             selected: root.active-nav == 2 && !root.settings-expanded;
                             expandable: true;
                             expanded: root.settings-expanded;
@@ -2024,11 +2112,14 @@ export component AppWindow inherits Window {
                                     root.settings-expanded = true;
                                 }
                             }
+                            tooltip-hover(v, t, ty) => { root.show-rail-tooltip(v, t, ty); }
                         }
 
                         Rectangle {
                             height: root.settings-expanded ? settings-sub.preferred-height : 0px;
                             opacity: root.settings-expanded ? 1.0 : 0.0;
+                            border-radius: root.sidebar-collapsed ? 8px : 0px;
+                            background: root.sidebar-collapsed && root.settings-expanded ? Theme.bg-surface.with-alpha(0.6) : transparent;
                             clip: true;
                             animate height { duration: 160ms; easing: ease-out; }
                             animate opacity { duration: 130ms; easing: ease-out; }
@@ -2041,42 +2132,50 @@ export component AppWindow inherits Window {
                                 SubNavButton {
                                     label: "General & Power";
                                     icon-path: "M13 2L3 14h9l-1 8 10-12h-9l1-8z";
+                                    collapsed: root.sidebar-collapsed;
                                     selected: root.active-nav == 2 && root.settings-tab == 0;
                                     clicked => {
                                         root.picker-open = false;
                                         root.active-nav = 2;
                                         root.settings-tab = 0;
                                     }
+                                    tooltip-hover(v, t, ty) => { root.show-rail-tooltip(v, t, ty); }
                                 }
                                 SubNavButton {
                                     label: "Playback";
                                     icon-path: "M5 3l14 9-14 9V3z";
+                                    collapsed: root.sidebar-collapsed;
                                     selected: root.active-nav == 2 && root.settings-tab == 1;
                                     clicked => {
                                         root.picker-open = false;
                                         root.active-nav = 2;
                                         root.settings-tab = 1;
                                     }
+                                    tooltip-hover(v, t, ty) => { root.show-rail-tooltip(v, t, ty); }
                                 }
                                 SubNavButton {
                                     label: "Automation";
                                     icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M12 6v6l4 2";
+                                    collapsed: root.sidebar-collapsed;
                                     selected: root.active-nav == 2 && root.settings-tab == 2;
                                     clicked => {
                                         root.picker-open = false;
                                         root.active-nav = 2;
                                         root.settings-tab = 2;
                                     }
+                                    tooltip-hover(v, t, ty) => { root.show-rail-tooltip(v, t, ty); }
                                 }
                                 SubNavButton {
                                     label: "Displays & Storage";
                                     icon-path: "M2 4h20v14H2z M8 21h8 M12 18v3";
+                                    collapsed: root.sidebar-collapsed;
                                     selected: root.active-nav == 2 && root.settings-tab == 3;
                                     clicked => {
                                         root.picker-open = false;
                                         root.active-nav = 2;
                                         root.settings-tab = 3;
                                     }
+                                    tooltip-hover(v, t, ty) => { root.show-rail-tooltip(v, t, ty); }
                                 }
                             }
                         }
@@ -2085,12 +2184,14 @@ export component AppWindow inherits Window {
                         NavButton {
                             label: "Themes";
                             icon-path: "M12 2a10 10 0 1 0 0 20 2 2 0 0 0 2-2v-1a2 2 0 0 1 2-2h1a5 5 0 0 0 5-5A10 10 0 0 0 12 2z M7.5 10.5a1 1 0 1 0 0-.01 M10.5 7.5a1 1 0 1 0 0-.01 M15.5 7.5a1 1 0 1 0 0-.01";
+                            collapsed: root.sidebar-collapsed;
                             selected: root.active-nav == 3;
                             clicked => {
                                 root.picker-open = false;
                                 root.ctx-menu-open = false;
                                 root.active-nav = 3;
                             }
+                            tooltip-hover(v, t, ty) => { root.show-rail-tooltip(v, t, ty); }
                         }
                     }
                 }
@@ -2101,8 +2202,56 @@ export component AppWindow inherits Window {
 
                     Rectangle { height: 1px; background: Theme.border-subtle; }
 
-                    // Compact Live Engine Telemetry Card (or minimal status pill when Resource Stats are hidden)
-                    if root.show-resource-stats: Rectangle {
+                    // Collapsed Icon Rail Engine Status Dot (Hover shows live RAM / CPU / GPU!)
+                    if root.sidebar-collapsed: mini-stat := Rectangle {
+                        height: 36px;
+                        border-radius: 9px;
+                        background: mini-stat-ta.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: mini-stat-ta.has-hover ? Theme.accent-border : Theme.border;
+
+                        Rectangle {
+                            x: (parent.width - 18px) / 2;
+                            y: (parent.height - 18px) / 2;
+                            width: 18px;
+                            height: 18px;
+                            border-radius: 9px;
+                            background: (!root.engine-running ? Theme.warn : (root.engine-paused ? Theme.mod : Theme.eco)).with-alpha(0.20);
+
+                            Rectangle {
+                                x: 5px;
+                                y: 5px;
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: !root.engine-running ? Theme.warn : (root.engine-paused ? Theme.mod : Theme.eco);
+                            }
+                        }
+
+                        mini-stat-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.picker-open = false;
+                                root.ctx-menu-open = false;
+                                root.active-nav = 2;
+                                root.settings-expanded = true;
+                                root.settings-tab = 0;
+                            }
+                            changed has-hover => {
+                                root.show-rail-tooltip(
+                                    self.has-hover,
+                                    root.show-resource-stats
+                                        ? ((!root.engine-running ? "Engine Offline" : (root.engine-paused ? "Paused" : "Engine Active"))
+                                            + " · " + root.ram-private-label + " · " + root.cpu-label + " CPU · " + root.gpu-label + " GPU")
+                                        : (!root.engine-running ? "Engine Offline" : (root.engine-paused ? "Paused" : "Engine Active")),
+                                    mini-stat.absolute-position.y + 5px
+                                );
+                            }
+                        }
+                    }
+
+                    // Expanded Compact Live Engine Telemetry Card (or minimal status pill when Resource Stats are hidden)
+                    if !root.sidebar-collapsed && root.show-resource-stats: Rectangle {
                         border-radius: 11px;
                         background: stat-ta.has-hover ? Theme.bg-hover : Theme.bg-surface;
                         border-width: 1px;
@@ -2176,7 +2325,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if !root.show-resource-stats: Rectangle {
+                    if !root.sidebar-collapsed && !root.show-resource-stats: Rectangle {
                         border-radius: 10px;
                         background: Theme.bg-surface;
                         border-width: 1px;
@@ -2208,6 +2357,7 @@ export component AppWindow inherits Window {
                     NavButton {
                         label: "About";
                         icon-path: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01";
+                        collapsed: root.sidebar-collapsed;
                         selected: root.active-nav == 4;
                         show-dot: root.update-available && !root.is-store-build;
                         clicked => {
@@ -2215,6 +2365,7 @@ export component AppWindow inherits Window {
                             root.ctx-menu-open = false;
                             root.active-nav = 4;
                         }
+                        tooltip-hover(v, t, ty) => { root.show-rail-tooltip(v, t, ty); }
                     }
                 }
             }
@@ -2280,6 +2431,7 @@ export component AppWindow inherits Window {
 
             // Modern Top Header Bar (Clean Iconified Controls with Tooltips!)
             top-hdr := Rectangle {
+                property <length> content-w: root.width - (root.sidebar-collapsed ? 60px : 220px);
                 height: 58px;
                 background: Theme.bg-canvas;
                 clip: true;
@@ -2289,13 +2441,13 @@ export component AppWindow inherits Window {
                     y: 0px;
                     width: 100%;
                     height: 100%;
-                    padding-left: root.width < 982px ? 16px : 24px;
-                    padding-right: root.width < 982px ? 14px : 20px;
-                    spacing: root.width < 982px ? 8px : 12px;
+                    padding-left: top-hdr.content-w < 760px ? 16px : 24px;
+                    padding-right: top-hdr.content-w < 760px ? 14px : 20px;
+                    spacing: top-hdr.content-w < 760px ? 8px : 12px;
                     alignment: space-between;
 
                     HorizontalLayout {
-                        spacing: root.width < 982px ? 8px : 14px;
+                        spacing: top-hdr.content-w < 760px ? 8px : 14px;
                         horizontal-stretch: 1;
                         min-width: 0px;
 
@@ -2319,7 +2471,7 @@ export component AppWindow inherits Window {
                         }
 
                         if root.active-nav == 0: ThemedTextInput {
-                            width: root.width < 982px ? 114px : (root.width < 1180px ? 170px : 220px);
+                            width: top-hdr.content-w < 760px ? 114px : (top-hdr.content-w < 960px ? 170px : 220px);
                             y: 13px;
                             show-search-icon: true;
                             show-clear-btn: true;
@@ -2337,10 +2489,10 @@ export component AppWindow inherits Window {
                     }
 
                     HorizontalLayout {
-                        spacing: root.width < 982px ? 5px : 7px;
+                        spacing: top-hdr.content-w < 760px ? 5px : 7px;
                         alignment: end;
 
-                        if root.active-wp-label != "" && root.width >= 1160px: Rectangle {
+                        if root.active-wp-label != "" && top-hdr.content-w >= 940px: Rectangle {
                             height: 28px;
                             y: 15px;
                             border-radius: 14px;
@@ -3003,11 +3155,11 @@ export component AppWindow inherits Window {
                                 label: "Global FPS Limit";
                                 icon-path: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M12 6v6l4 2";
                                 FluentDropdown {
-                                    value-label: root.global-fps-index == 0 ? "15 FPS" : root.global-fps-index == 1 ? "24 FPS" : root.global-fps-index == 2 ? "30 FPS" : "60 FPS";
+                                    value-label: root.global-fps-index == 0 ? "15 FPS" : root.global-fps-index == 1 ? "24 FPS" : root.global-fps-index == 2 ? "30 FPS" : root.global-fps-index == 3 ? "60 FPS" : "Native (Original FPS)";
                                     is-open: root.picker-open && root.picker-target == "global-fps";
                                     open-picker(ax, ay, aw, ah) => {
                                         root.open-dropdown-at("global-fps", "Global FPS Limit", [
-                                            "15 FPS", "24 FPS", "30 FPS", "60 FPS"
+                                            "15 FPS", "24 FPS", "30 FPS", "60 FPS", "Native (Original FPS)"
                                         ], root.global-fps-index, ax, ay, aw, ah);
                                     }
                                 }
@@ -3952,7 +4104,40 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 spacing: 6px;
                                 Text { text: "FPS Limit"; color: Theme.text-primary; font-size: 12.5px; font-weight: 500; }
-                                HorizontalLayout {
+                                if !root.cust-is-web: HorizontalLayout {
+                                    spacing: 5px;
+                                    FilterChip {
+                                        horizontal-stretch: 1;
+                                        label: "Global";
+                                        selected: root.cust-fps-index == 0;
+                                        clicked => {
+                                            root.cust-fps-index = 0;
+                                            root.update-cust-settings(root.cust-saturation, root.cust-hue, root.cust-brightness, root.cust-contrast, root.cust-gamma, root.cust-speed, root.cust-dim, root.cust-fit-index, 0, root.cust-mute);
+                                            root.cust-slider-released();
+                                        }
+                                    }
+                                    FilterChip {
+                                        horizontal-stretch: 1.4;
+                                        label: root.cust-native-fps > 0 ? ("Native (" + root.cust-native-fps + ")") : "Native";
+                                        selected: root.cust-fps-index == 5;
+                                        clicked => {
+                                            root.cust-fps-index = 5;
+                                            root.update-cust-settings(root.cust-saturation, root.cust-hue, root.cust-brightness, root.cust-contrast, root.cust-gamma, root.cust-speed, root.cust-dim, root.cust-fit-index, 5, root.cust-mute);
+                                            root.cust-slider-released();
+                                        }
+                                    }
+                                    for fpsopt[i] in ["15", "24", "30", "60"]: FilterChip {
+                                        horizontal-stretch: 0.9;
+                                        label: fpsopt;
+                                        selected: root.cust-fps-index == (i + 1);
+                                        clicked => {
+                                            root.cust-fps-index = i + 1;
+                                            root.update-cust-settings(root.cust-saturation, root.cust-hue, root.cust-brightness, root.cust-contrast, root.cust-gamma, root.cust-speed, root.cust-dim, root.cust-fit-index, i + 1, root.cust-mute);
+                                            root.cust-slider-released();
+                                        }
+                                    }
+                                }
+                                if root.cust-is-web: HorizontalLayout {
                                     spacing: 6px;
                                     for fpsopt[fidx] in ["Global", "15", "24", "30", "60"]: FilterChip {
                                         horizontal-stretch: 1;
@@ -4838,7 +5023,9 @@ export component AppWindow inherits Window {
     // ==================== GLOBAL TOP-LAYER CLAMPED TOOLTIP OVERLAY ====================
     if root.tooltip-visible && root.tooltip-text != "": Rectangle {
         width: self.preferred-width;
-        x: clamp(root.tooltip-x - self.width / 2, 12px, max(12px, parent.width - self.width - 12px));
+        x: root.tooltip-align-left
+            ? clamp(root.tooltip-x, 12px, max(12px, parent.width - self.width - 12px))
+            : clamp(root.tooltip-x - self.width / 2, 12px, max(12px, parent.width - self.width - 12px));
         y: min(root.tooltip-y, max(12px, parent.height - self.height - 12px));
         height: 26px;
         border-radius: 7px;
