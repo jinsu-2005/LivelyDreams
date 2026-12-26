@@ -269,7 +269,7 @@ pub fn scan_wallpaper_folders(extra_folders: &[String]) -> Vec<WallpaperEntry> {
 
         for path in items {
             let entry = if path.is_dir() {
-                classify_directory(&path, false)
+                classify_managed_package(&path).or_else(|| classify_directory(&path, false))
             } else {
                 classify_file(&path, false)
             };
@@ -1452,11 +1452,54 @@ pub fn seed_bundled_wallpapers_if_needed() -> usize {
     if fs::create_dir_all(&lib).is_err() {
         return 0;
     }
+
+    // Collect existing directory names plus manifest IDs/names so renaming e.g.
+    // `bundled-aurora-silk` -> `Aurora Silk` never triggers duplicate re-seeding.
+    let mut existing_keys: HashSet<String> = HashSet::new();
+    if let Ok(rd) = fs::read_dir(&lib) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_dir() {
+                continue;
+            }
+            if let Some(dn) = e.file_name().to_str() {
+                existing_keys.insert(dn.to_ascii_lowercase());
+            }
+            if let Ok(raw) = fs::read_to_string(p.join("manifest.json")) {
+                if let Ok(m) = serde_json::from_str::<ManagedWallpaperManifest>(&raw) {
+                    existing_keys.insert(m.id.to_ascii_lowercase());
+                    existing_keys.insert(m.name.to_ascii_lowercase());
+                }
+            }
+            if let Some(info) = read_lively_info_dir(&p) {
+                if let Some(t) = info.title {
+                    existing_keys.insert(clean_title(&t).to_ascii_lowercase());
+                }
+            }
+        }
+    }
+
     let mut seeded = 0usize;
     if let Ok(rd) = fs::read_dir(&src_root) {
         for e in rd.flatten() {
             let sp = e.path();
             if !sp.is_dir() {
+                continue;
+            }
+            let src_name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            let mut already_present = existing_keys.contains(&src_name);
+            if !already_present {
+                if let Ok(raw) = fs::read_to_string(sp.join("manifest.json")) {
+                    if let Ok(m) = serde_json::from_str::<ManagedWallpaperManifest>(&raw) {
+                        if existing_keys.contains(&m.id.to_ascii_lowercase())
+                            || existing_keys.contains(&m.name.to_ascii_lowercase())
+                        {
+                            already_present = true;
+                        }
+                    }
+                }
+            }
+            if already_present {
                 continue;
             }
             let dst = lib.join(e.file_name());
@@ -2170,10 +2213,10 @@ mod tests {
         if let Some(clouds) = found.iter().find(|w| w.name.eq_ignore_ascii_case("Clouds")) {
             assert!(!clouds.is_interactive, "Clouds must be classified ambient Web");
         }
-        // Verify scene.pkg + preview.mp4 ZIP (`hinata-hyuga`) is classified as Video
+        // Verify Hinata Hyuga (whether unpacked folder or scene.pkg+preview.mp4 ZIP) is classified as Video
         let hinata = found
             .iter()
-            .find(|w| w.source.to_ascii_lowercase().contains("hinata-hyuga"));
+            .find(|w| w.name.to_ascii_lowercase().contains("hinata"));
         assert!(hinata.is_some());
         assert_eq!(hinata.unwrap().kind, WallpaperKind::Video);
     }

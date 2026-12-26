@@ -1022,7 +1022,7 @@ fn overlay_and_lively_bridge_js(
     if(!desktopMode || document.getElementById('__ld_desktop_css')) return;
     var st = document.createElement('style');
     st.id = '__ld_desktop_css';
-    st.textContent = '#gear,#hint,.yf-fab,.yf-gear,.yf-panel,.bk-gear,.bk-panel,.bk-hint,.dg.ac,#panel:not(.open),#settings-btn,#settings-toggle,.settings-btn,.settings-toggle,.settings-fab,[id*="settings-fab"],[class*="settings-fab"],[data-ld-hide-desktop]{{display:none!important;visibility:hidden!important;pointer-events:none!important;opacity:0!important;}} html,body{{overflow:hidden!important;margin:0!important;}} html.__ld_paused *,html.__ld_paused *::before,html.__ld_paused *::after{{animation-play-state:paused!important;transition:none!important;}}';
+    st.textContent = '#gear,#hint,.yf-fab,.yf-gear,.yf-panel,.bk-gear,.bk-panel,.bk-hint,.dg,.dg.ac,#info.info-modal,#cover-info,#container-controls,#container-stats,.mobile,.instruction,.footer,#panel:not(.open),#settings-btn,#settings-toggle,.settings-btn,.settings-toggle,.settings-fab,[id*="settings-fab"],[class*="settings-fab"],[data-ld-hide-desktop]{{display:none!important;visibility:hidden!important;pointer-events:none!important;opacity:0!important;}} *::-webkit-scrollbar{{display:none!important;width:0!important;height:0!important;}} html,body{{overflow:hidden!important;margin:0!important;}} html.__ld_paused *,html.__ld_paused *::before,html.__ld_paused *::after{{animation-play-state:paused!important;transition:none!important;}}';
     (document.head || document.documentElement).appendChild(st);
   }}
   if(typeof window.wallpaperRegisterAudioListener !== 'function'){{
