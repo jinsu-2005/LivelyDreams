@@ -3155,8 +3155,8 @@ fn rebuild_themes_model(ui: &AppWindow, cfg: &AppConfig) {
         })
         .collect();
     let empty = UiThemeCard::default();
-    let mut rows = Vec::with_capacity((extras.len() + 2) / 3);
-    for chunk in extras.chunks(3) {
+    let mut rows = Vec::with_capacity((extras.len() + 3) / 4);
+    for chunk in extras.chunks(4) {
         rows.push(UiThemeRow {
             has_0: !chunk.is_empty(),
             t_0: chunk.first().cloned().unwrap_or_else(|| empty.clone()),
@@ -3164,6 +3164,8 @@ fn rebuild_themes_model(ui: &AppWindow, cfg: &AppConfig) {
             t_1: chunk.get(1).cloned().unwrap_or_else(|| empty.clone()),
             has_2: chunk.len() > 2,
             t_2: chunk.get(2).cloned().unwrap_or_else(|| empty.clone()),
+            has_3: chunk.len() > 3,
+            t_3: chunk.get(3).cloned().unwrap_or_else(|| empty.clone()),
         });
     }
     ui.set_extra_theme_rows(ModelRc::new(VecModel::from(rows)));

@@ -30,8 +30,8 @@ use suspension::{evaluate_suspension, is_on_battery, trim_working_set, Suspensio
 use telemetry::TelemetryCollector;
 use tray::{
     update_fluent_popup_stats, TrayIcon, TrayMenuContext, IDM_CLEAR_WALLPAPER, IDM_EXIT,
-    IDM_FPS_15, IDM_FPS_30, IDM_FPS_60, IDM_NEXT_WALLPAPER, IDM_OPEN_STUDIO, IDM_TOGGLE_PAUSE,
-    WM_TRAY_ICON, WM_TRAY_REFRESH,
+    IDM_FPS_15, IDM_FPS_30, IDM_FPS_60, IDM_NEXT_WALLPAPER, IDM_OPEN_STUDIO, IDM_SET_WALLPAPER,
+    IDM_TOGGLE_PAUSE, WM_TRAY_ICON, WM_TRAY_REFRESH,
 };
 use video::{VideoStepResult, VideoWallpaperPlayer};
 use web_helper::WebHelperManager;
@@ -109,6 +109,7 @@ struct EngineRuntime {
     last_playlist_cycle: Instant,
     playlist_cursor: usize,
     last_schedule_is_day: Option<bool>,
+    last_wallpaper_id: String,
     ipc_rx: mpsc::Receiver<IpcEnvelope>,
 }
 
@@ -207,6 +208,13 @@ fn main() {
     let mut telemetry = TelemetryCollector::new();
     telemetry.set_enabled(config.show_resource_stats);
 
+    let initial_wp_id = config
+        .monitors
+        .first()
+        .map(|m| m.wallpaper_id.clone())
+        .filter(|id| !id.is_empty() && id != "none" && id != "static-system")
+        .unwrap_or_default();
+
     let mut rt = EngineRuntime {
         msg_hwnd,
         wallpaper_hwnd,
@@ -233,6 +241,7 @@ fn main() {
         last_playlist_cycle: Instant::now(),
         playlist_cursor: 0,
         last_schedule_is_day: None,
+        last_wallpaper_id: initial_wp_id,
         ipc_rx,
     };
 
@@ -1206,6 +1215,12 @@ impl EngineRuntime {
                     .position(|m| m.monitor_index == monitor_index)
                     .unwrap_or(0);
                 if let Some(m) = self.config.monitors.get_mut(idx) {
+                    if !m.wallpaper_id.is_empty()
+                        && m.wallpaper_id != "none"
+                        && m.wallpaper_id != "static-system"
+                    {
+                        self.last_wallpaper_id = m.wallpaper_id.clone();
+                    }
                     m.wallpaper_id = "none".into();
                 }
                 self.config.engine_paused = false;
@@ -1346,6 +1361,12 @@ impl EngineRuntime {
                 self.auto_suspended_reason = None;
                 self.occluded_since = None;
 
+                if !wallpaper_id.is_empty()
+                    && wallpaper_id != "none"
+                    && wallpaper_id != "static-system"
+                {
+                    self.last_wallpaper_id = wallpaper_id.clone();
+                }
                 if let Some(m) = self
                     .config
                     .monitors
@@ -1451,6 +1472,19 @@ impl EngineRuntime {
             }
             IDM_NEXT_WALLPAPER => {
                 self.advance_playlist();
+            }
+            IDM_SET_WALLPAPER => {
+                let target_id = self.last_wallpaper_id.clone();
+                if !target_id.is_empty() && self.config.wallpapers.iter().any(|w| w.id == target_id)
+                {
+                    let mon_idx = self.active_monitor_index();
+                    let _ = self.dispatch_command(EngineCommand::ApplyWallpaper {
+                        monitor_index: mon_idx,
+                        wallpaper_id: target_id,
+                    });
+                } else {
+                    launch_studio_exe();
+                }
             }
             IDM_EXIT => unsafe { PostQuitMessage(0) },
             _ => {}
@@ -1679,6 +1713,16 @@ unsafe extern "system" fn engine_msg_wnd_proc(
                         let active_name = active_wp
                             .map(|w| w.name.clone())
                             .unwrap_or_else(|| "None".into());
+                        let last_wp_name = if !rt.last_wallpaper_id.is_empty() {
+                            rt.config
+                                .wallpapers
+                                .iter()
+                                .find(|w| w.id == rt.last_wallpaper_id)
+                                .map(|w| w.name.clone())
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
                         let has_live = active_wp
                             .map(|w| w.kind != WallpaperKind::StaticImage)
                             .unwrap_or(false);
@@ -1691,6 +1735,7 @@ unsafe extern "system" fn engine_msg_wnd_proc(
                             paused: rt.is_effectively_paused(),
                             has_live_wp: has_live,
                             active_wp_name: active_name,
+                            last_wp_name,
                             fps_limit: rt.config.suspension.global_fps_limit,
                             show_resource_stats: rt.config.show_resource_stats,
                             playlist_enabled: rt.config.playlist.enabled,

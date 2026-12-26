@@ -61,12 +61,14 @@ pub const IDM_FPS_30: u32 = 1005;
 pub const IDM_FPS_60: u32 = 1006;
 pub const IDM_NEXT_WALLPAPER: u32 = 1007;
 pub const IDM_EXIT: u32 = 1008;
+pub const IDM_SET_WALLPAPER: u32 = 1009;
 
 #[derive(Clone)]
 pub struct TrayMenuContext {
     pub paused: bool,
     pub has_live_wp: bool,
     pub active_wp_name: String,
+    pub last_wp_name: String,
     pub fps_limit: u32,
     pub show_resource_stats: bool,
     pub playlist_enabled: bool,
@@ -348,7 +350,7 @@ fn show_fluent_popup(owner_hwnd: HWND, ctx: TrayMenuContext) {
         let fmt_hint = mk(11.0, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_TEXT_ALIGNMENT_TRAILING);
         let fmt_sec = mk(10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
 
-        // Build rows dynamically
+        // Build rows dynamically based on whether a wallpaper is active
         let mut raw_rows: Vec<RowKind> = Vec::new();
         raw_rows.push(RowKind::Item {
             cmd: IDM_OPEN_STUDIO,
@@ -358,34 +360,47 @@ fn show_fluent_popup(owner_hwnd: HWND, ctx: TrayMenuContext) {
             checked: false,
             danger: false,
         });
-        raw_rows.push(RowKind::Item {
-            cmd: IDM_TOGGLE_PAUSE,
-            label: if ctx.paused {
-                "Resume Wallpaper".into()
-            } else {
-                "Pause Wallpaper".into()
-            },
-            hint: if ctx.paused { "Paused".into() } else { "Active".into() },
-            icon: if ctx.paused { 2 } else { 1 },
-            checked: false,
-            danger: false,
-        });
-        if ctx.playlist_enabled {
+        if ctx.has_live_wp {
             raw_rows.push(RowKind::Item {
-                cmd: IDM_NEXT_WALLPAPER,
-                label: "Next Wallpaper".into(),
-                hint: "Playlist".into(),
-                icon: 2,
+                cmd: IDM_TOGGLE_PAUSE,
+                label: if ctx.paused {
+                    "Resume Wallpaper".into()
+                } else {
+                    "Pause Wallpaper".into()
+                },
+                hint: if ctx.paused { "Paused".into() } else { "Active".into() },
+                icon: if ctx.paused { 2 } else { 1 },
                 checked: false,
                 danger: false,
             });
-        }
-        if ctx.has_live_wp {
+            if ctx.playlist_enabled {
+                raw_rows.push(RowKind::Item {
+                    cmd: IDM_NEXT_WALLPAPER,
+                    label: "Next Wallpaper".into(),
+                    hint: "Playlist".into(),
+                    icon: 5,
+                    checked: false,
+                    danger: false,
+                });
+            }
             raw_rows.push(RowKind::Item {
                 cmd: IDM_CLEAR_WALLPAPER,
-                label: "Clear Active Wallpaper".into(),
-                hint: "0% GPU".into(),
+                label: "Remove Wallpaper".into(),
+                hint: "".into(),
                 icon: 3,
+                checked: false,
+                danger: false,
+            });
+        } else {
+            raw_rows.push(RowKind::Item {
+                cmd: IDM_SET_WALLPAPER,
+                label: "Set Wallpaper".into(),
+                hint: if !ctx.last_wp_name.is_empty() {
+                    "Restore".into()
+                } else {
+                    "Library".into()
+                },
+                icon: 7,
                 checked: false,
                 danger: false,
             });
@@ -712,26 +727,53 @@ unsafe fn draw_row_icon(
             }
         }
         5 => {
-            // Memory trim bolt
+            // Skip-Next icon (play triangle + vertical bar)
+            let p1 = D2D_POINT_2F { x: cx - 4.8, y: cy - 4.6 };
+            let p2 = D2D_POINT_2F { x: cx + 2.0, y: cy };
+            let p3 = D2D_POINT_2F { x: cx - 4.8, y: cy + 4.6 };
+            rt.DrawLine(p1, p2, accent, 1.7, None);
+            rt.DrawLine(p2, p3, accent, 1.7, None);
+            rt.DrawLine(p3, p1, accent, 1.7, None);
             rt.DrawLine(
-                D2D_POINT_2F { x: cx + 1.0, y: cy - 6.0 },
-                D2D_POINT_2F { x: cx - 3.8, y: cy + 0.5 },
-                br,
-                1.5,
+                D2D_POINT_2F { x: cx + 4.6, y: cy - 4.8 },
+                D2D_POINT_2F { x: cx + 4.6, y: cy + 4.8 },
+                accent,
+                1.7,
+                None,
+            );
+        }
+        7 => {
+            // Picture-frame / Set Wallpaper icon
+            let rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx - 5.8,
+                    top: cy - 4.8,
+                    right: cx + 5.8,
+                    bottom: cy + 4.8,
+                },
+                radiusX: 1.8,
+                radiusY: 1.8,
+            };
+            rt.DrawRoundedRectangle(&rr, accent, 1.5, None);
+            rt.DrawLine(
+                D2D_POINT_2F { x: cx - 3.8, y: cy + 2.8 },
+                D2D_POINT_2F { x: cx - 1.0, y: cy - 0.5 },
+                accent,
+                1.3,
                 None,
             );
             rt.DrawLine(
-                D2D_POINT_2F { x: cx - 3.8, y: cy + 0.5 },
-                D2D_POINT_2F { x: cx + 3.8, y: cy + 0.5 },
-                br,
-                1.5,
+                D2D_POINT_2F { x: cx - 1.0, y: cy - 0.5 },
+                D2D_POINT_2F { x: cx + 1.4, y: cy + 1.8 },
+                accent,
+                1.3,
                 None,
             );
             rt.DrawLine(
-                D2D_POINT_2F { x: cx + 3.8, y: cy + 0.5 },
-                D2D_POINT_2F { x: cx - 1.0, y: cy + 6.0 },
-                br,
-                1.5,
+                D2D_POINT_2F { x: cx + 1.4, y: cy + 1.8 },
+                D2D_POINT_2F { x: cx + 3.8, y: cy - 0.8 },
+                accent,
+                1.3,
                 None,
             );
         }
@@ -805,7 +847,16 @@ fn paint_fluent_popup(hwnd: HWND) {
             let br_danger_bg = rt.CreateSolidColorBrush(&col(p.danger, 0.14), None).unwrap();
             let br_status = rt
                 .CreateSolidColorBrush(
-                    &col(if st.ctx.paused { p.amber } else { p.green }, 1.0),
+                    &col(
+                        if !st.ctx.has_live_wp {
+                            p.sub
+                        } else if st.ctx.paused {
+                            p.amber
+                        } else {
+                            p.green
+                        },
+                        1.0,
+                    ),
                     None,
                 )
                 .unwrap();
@@ -835,8 +886,11 @@ fn paint_fluent_popup(hwnd: HWND) {
                 },
                 &br_status,
             );
-            let title = if st.ctx.active_wp_name.is_empty() || st.ctx.active_wp_name == "None" {
-                "LivelyDreams Engine".to_string()
+            let title = if !st.ctx.has_live_wp
+                || st.ctx.active_wp_name.is_empty()
+                || st.ctx.active_wp_name == "None"
+            {
+                "No Active Wallpaper".to_string()
             } else {
                 st.ctx.active_wp_name.clone()
             };
