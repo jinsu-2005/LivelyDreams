@@ -8,8 +8,8 @@ mod updater;
 mod watcher;
 
 use discover::{
-    download_and_install_wallpaper, fetch_catalog, install_discover_theme, starter_catalog,
-    DiscoverCatalog,
+    cached_thumb_path, download_and_install_wallpaper, fetch_catalog, fetch_thumb_cached,
+    install_discover_theme, starter_catalog, DiscoverCatalog,
 };
 use slint::{
     Color, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
@@ -22,8 +22,8 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
-use studio_core::library::load_lively_properties;
+use std::time::{Duration, Instant};
+use studio_core::library::{detect_web_has_audio, load_lively_properties, scan_directory_entries};
 use studio_core::themes::{
     delete_custom_theme, legacy_preset_from_theme_id, load_all_themes, resolve_active_theme,
     ThemeDefinition,
@@ -32,18 +32,18 @@ use studio_core::{
     app_data_dir, default_library_dir, is_msix_packaged, library_dir,
     move_library_directory_with_progress, thumb_cache_dir, AppConfig, AppIconStyle,
     BatteryAction, FitMode, LivelyPropDef, LivelyPropKind, MonitorTopologyMode, PauseAction,
-    PropValue, WallpaperCustomSettings, WallpaperEntry, WallpaperKind, WebInputMode,
-    APP_USER_MODEL_ID, APP_VERSION, STORE_PRODUCT_ID,
+    PlaylistSource, PropValue, WallpaperCustomSettings, WallpaperEntry, WallpaperKind,
+    WebInputMode, APP_USER_MODEL_ID, APP_VERSION, STORE_PRODUCT_ID,
 };
 use studio_ipc::pipe::send_command;
 use studio_ipc::{EngineCommand, EngineResponse};
 use thumbnails::{
-    extract_animated_preview, render_wallpaper_thumbnail, rgba_to_image, AnimatedPreview,
-    PreviewGrade, ANIM_H, ANIM_W,
+    decode_wic_file_cover, extract_animated_preview, render_wallpaper_thumbnail, rgba_to_image,
+    AnimatedPreview, PreviewGrade, ANIM_H, ANIM_W,
 };
 use transcode::{
-    attach_file_drop_handler, import_any_path_batch, pick_file_dialog, pick_folder_dialog,
-    probe_video_info, validate_web_wallpaper_folder, OptimizePreset,
+    attach_file_drop_handler, import_any_path_batch, pick_files_dialog, pick_folder_dialog,
+    probe_video_has_audio, probe_video_info, validate_web_wallpaper_folder, OptimizePreset,
 };
 use watcher::{open_and_select_in_explorer, LibraryWatcher};
 use windows::core::{w, PCWSTR};
@@ -184,8 +184,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let cache = Rc::new(RefCell::new(StudioCache::new()));
     let telem_cache = Rc::new(RefCell::new(TelemetryUiCache::default()));
     let cust_lively_defs: Rc<RefCell<Vec<LivelyPropDef>>> = Rc::new(RefCell::new(Vec::new()));
+    let lively_props_model: Rc<VecModel<UiLivelyProp>> = Rc::new(VecModel::default());
+    let cust_save_timer = Rc::new(Timer::default());
+    let cust_last_ipc = Rc::new(RefCell::new(Instant::now() - Duration::from_secs(1)));
+    let pending_import_paths: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
     let discover_catalog = Rc::new(RefCell::new(starter_catalog()));
     let discover_downloads: Rc<RefCell<HashMap<String, f32>>> = Rc::new(RefCell::new(HashMap::new()));
+    let discover_thumbs: Rc<RefCell<HashMap<String, Image>>> = Rc::new(RefCell::new(HashMap::new()));
     let toast_timer = Rc::new(Timer::default());
     let watcher_holder: Rc<RefCell<Option<LibraryWatcher>>> = Rc::new(RefCell::new(None));
 
@@ -202,6 +207,8 @@ fn main() -> Result<(), slint::PlatformError> {
         Arc::new((Mutex::new(None), Condvar::new()));
 
     let ui = AppWindow::new()?;
+    // Bind persistent VecModel ONCE so dragging sliders never replaces ModelRc or destroys TouchArea!
+    ui.set_lively_props(ModelRc::from(lively_props_model.clone()));
     let store_build = is_msix_packaged();
     ui.set_app_version(format!("v{APP_VERSION}").into());
     ui.set_install_path(app_data_dir().display().to_string().into());
@@ -364,8 +371,10 @@ fn main() -> Result<(), slint::PlatformError> {
     rebuild_discover_models(
         &ui,
         &cfg.borrow(),
+        &mut cache.borrow_mut(),
         &discover_catalog.borrow(),
         &discover_downloads.borrow(),
+        &mut discover_thumbs.borrow_mut(),
     );
 
     if let Some(t) = std::env::args().skip_while(|a| a != "--theme").nth(1) {
@@ -393,6 +402,10 @@ fn main() -> Result<(), slint::PlatformError> {
         resolve_active_theme(&c.active_theme_id, c.theme_preset, c.dark_theme)
     };
     let init_icon = cfg.borrow().app_icon;
+    thread_local! {
+        static DROP_PENDING_BRIDGE: RefCell<Option<Rc<RefCell<Vec<PathBuf>>>>> = const { RefCell::new(None) };
+    }
+    DROP_PENDING_BRIDGE.with(|slot| *slot.borrow_mut() = Some(pending_import_paths.clone()));
     let drop_ui_weak = ui.as_weak();
     let init_timer = Timer::default();
     init_timer.start(TimerMode::SingleShot, Duration::from_millis(80), move || {
@@ -402,7 +415,16 @@ fn main() -> Result<(), slint::PlatformError> {
             let w = weak_cb.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
-                    populate_import_modal_from_path(&ui, &path);
+                    let ok = populate_import_modal_from_path(&ui, &path);
+                    DROP_PENDING_BRIDGE.with(|slot| {
+                        if let Some(p) = slot.borrow().as_ref() {
+                            if ok {
+                                *p.borrow_mut() = vec![path];
+                            } else {
+                                p.borrow_mut().clear();
+                            }
+                        }
+                    });
                     ui.set_import_modal_open(true);
                 }
             });
@@ -413,11 +435,11 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(view_arg) = std::env::args().skip_while(|a| a != "--view").nth(1) {
         match view_arg.as_str() {
             "wallpapers" => ui.set_active_nav(0),
-            "discover" | "discover-themes" => {
+            "discover" | "discover-wallpapers" => {
                 ui.set_active_nav(1);
                 ui.set_discover_tab(0);
             }
-            "discover-wallpapers" => {
+            "discover-themes" => {
                 ui.set_active_nav(1);
                 ui.set_discover_tab(1);
             }
@@ -431,10 +453,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_settings_expanded(true);
                 ui.set_settings_tab(1);
             }
-            "display" | "library" | "storage" => {
+            "automation" | "playlist" | "schedule" => {
                 ui.set_active_nav(2);
                 ui.set_settings_expanded(true);
                 ui.set_settings_tab(2);
+            }
+            "display" | "library" | "storage" => {
+                ui.set_active_nav(2);
+                ui.set_settings_expanded(true);
+                ui.set_settings_tab(3);
             }
             "themes" => {
                 ui.set_active_nav(3);
@@ -465,8 +492,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_active_nav(0);
                 if let Some(p) = std::env::args().skip_while(|a| a != "--import-file").nth(1) {
                     let pb = PathBuf::from(p);
-                    if pb.exists() {
-                        populate_import_modal_from_path(&ui, &pb);
+                    if pb.exists() && populate_import_modal_from_path(&ui, &pb) {
+                        *pending_import_paths.borrow_mut() = vec![pb];
                     }
                 }
                 ui.set_import_modal_open(true);
@@ -498,19 +525,20 @@ fn main() -> Result<(), slint::PlatformError> {
                         .cloned()
                 };
                 if let Some(wp) = target {
-                    open_customize_for_wp(&ui, &cfg.borrow(), &wp, &cust_lively_defs);
+                    open_customize_for_wp(&ui, &cfg.borrow(), &wp, &cust_lively_defs, &lively_props_model);
                 }
             }
             _ => {}
         }
     }
 
-    // Calm 2-second diffed engine telemetry refresh (skips entirely when window is minimized!)
+    // Calm 2-second diffed engine telemetry refresh (skips when minimized OR stats hidden!)
     let telem_timer = Timer::default();
     let telem_ui = ui.as_weak();
     let telem_cache_t = telem_cache.clone();
+    let telem_cfg_t = cfg.clone();
     telem_timer.start(TimerMode::Repeated, Duration::from_secs(2), move || {
-        if is_studio_window_minimized() {
+        if !telem_cfg_t.borrow().show_resource_stats || is_studio_window_minimized() {
             return;
         }
         if let Some(ui) = telem_ui.upgrade() {
@@ -611,6 +639,7 @@ fn main() -> Result<(), slint::PlatformError> {
         cache: Rc<RefCell<StudioCache>>,
         catalog: Rc<RefCell<DiscoverCatalog>>,
         downloads: Rc<RefCell<HashMap<String, f32>>>,
+        thumbs: Rc<RefCell<HashMap<String, Image>>>,
         toast_timer: Rc<Timer>,
     }
     thread_local! {
@@ -623,14 +652,17 @@ fn main() -> Result<(), slint::PlatformError> {
             cache: cache.clone(),
             catalog: discover_catalog.clone(),
             downloads: discover_downloads.clone(),
+            thumbs: discover_thumbs.clone(),
             toast_timer: toast_timer.clone(),
         });
     });
 
     {
         let cfg = cfg.clone();
+        let cache = cache.clone();
         let catalog = discover_catalog.clone();
         let downloads = discover_downloads.clone();
+        let thumbs = discover_thumbs.clone();
         let ui_weak = ui.as_weak();
         ui.on_toggle_theme(move || {
             let (theme, icon) = {
@@ -649,15 +681,17 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_weak.upgrade() {
                 apply_theme_to_ui(&ui, &theme);
                 rebuild_themes_model(&ui, &cfg.borrow());
-                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+                rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
             }
         });
     }
 
     {
         let cfg = cfg.clone();
+        let cache = cache.clone();
         let catalog = discover_catalog.clone();
         let downloads = discover_downloads.clone();
+        let thumbs = discover_thumbs.clone();
         let ui_weak = ui.as_weak();
         ui.on_select_theme_mode(move |dark| {
             let target_id = if dark { "true-dark" } else { "clean-light" };
@@ -675,15 +709,17 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_weak.upgrade() {
                 apply_theme_to_ui(&ui, &theme);
                 rebuild_themes_model(&ui, &cfg.borrow());
-                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+                rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
             }
         });
     }
 
     {
         let cfg = cfg.clone();
+        let cache = cache.clone();
         let catalog = discover_catalog.clone();
         let downloads = discover_downloads.clone();
+        let thumbs = discover_thumbs.clone();
         let ui_weak = ui.as_weak();
         ui.on_select_theme_id(move |id| {
             let id_str = id.to_string();
@@ -702,15 +738,17 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_weak.upgrade() {
                 apply_theme_to_ui(&ui, &theme);
                 rebuild_themes_model(&ui, &cfg.borrow());
-                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+                rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
             }
         });
     }
 
     {
         let cfg = cfg.clone();
+        let cache = cache.clone();
         let catalog = discover_catalog.clone();
         let downloads = discover_downloads.clone();
+        let thumbs = discover_thumbs.clone();
         let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_delete_custom_theme(move |id| {
@@ -741,7 +779,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     apply_theme_to_ui(&ui, &th);
                 }
                 rebuild_themes_model(&ui, &cfg.borrow());
-                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+                rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
                 show_toast(&ui, &toast_timer, "Custom theme removed", false);
             }
         });
@@ -759,6 +797,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 .name("discover-sync".into())
                 .spawn(move || {
                     let cat = fetch_catalog();
+                    let thumb_jobs: Vec<(String, String)> = cat
+                        .wallpapers
+                        .iter()
+                        .filter(|w| !w.thumb_url.trim().is_empty() && cached_thumb_path(&w.id).is_none())
+                        .map(|w| (w.id.clone(), w.thumb_url.clone()))
+                        .collect();
                     let _ = slint::invoke_from_event_loop(move || {
                         DISCOVER_BRIDGE.with(|b| {
                             let borrow = b.borrow();
@@ -769,12 +813,64 @@ fn main() -> Result<(), slint::PlatformError> {
                                 rebuild_discover_models(
                                     &ui,
                                     &br.cfg.borrow(),
+                                    &mut br.cache.borrow_mut(),
                                     &br.catalog.borrow(),
                                     &br.downloads.borrow(),
+                                    &mut br.thumbs.borrow_mut(),
                                 );
                             }
                         });
                     });
+                    if !thumb_jobs.is_empty() {
+                        std::thread::Builder::new()
+                            .name("discover-thumbs".into())
+                            .spawn(move || {
+                                let mut fetched = 0usize;
+                                for (idx, (id, url)) in thumb_jobs.into_iter().enumerate() {
+                                    if fetch_thumb_cached(&id, &url).is_some() {
+                                        fetched += 1;
+                                        if fetched % 4 == 0 {
+                                            let _ = slint::invoke_from_event_loop(|| {
+                                                DISCOVER_BRIDGE.with(|b| {
+                                                    let borrow = b.borrow();
+                                                    let Some(br) = borrow.as_ref() else { return };
+                                                    if let Some(ui) = br.ui.upgrade() {
+                                                        rebuild_discover_models(
+                                                            &ui,
+                                                            &br.cfg.borrow(),
+                                                            &mut br.cache.borrow_mut(),
+                                                            &br.catalog.borrow(),
+                                                            &br.downloads.borrow(),
+                                                            &mut br.thumbs.borrow_mut(),
+                                                        );
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    }
+                                    let _ = idx;
+                                }
+                                if fetched > 0 {
+                                    let _ = slint::invoke_from_event_loop(|| {
+                                        DISCOVER_BRIDGE.with(|b| {
+                                            let borrow = b.borrow();
+                                            let Some(br) = borrow.as_ref() else { return };
+                                            if let Some(ui) = br.ui.upgrade() {
+                                                rebuild_discover_models(
+                                                    &ui,
+                                                    &br.cfg.borrow(),
+                                                    &mut br.cache.borrow_mut(),
+                                                    &br.catalog.borrow(),
+                                                    &br.downloads.borrow(),
+                                                    &mut br.thumbs.borrow_mut(),
+                                                );
+                                            }
+                                        });
+                                    });
+                                }
+                            })
+                            .ok();
+                    }
                 })
                 .ok();
         });
@@ -782,34 +878,55 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let cfg = cfg.clone();
+        let cache = cache.clone();
         let catalog = discover_catalog.clone();
         let downloads = discover_downloads.clone();
+        let thumbs = discover_thumbs.clone();
         let ui_weak = ui.as_weak();
         ui.on_set_discover_tab(move |tab| {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_discover_tab(tab);
-                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+                rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
             }
         });
     }
 
     {
         let cfg = cfg.clone();
+        let cache = cache.clone();
         let catalog = discover_catalog.clone();
         let downloads = discover_downloads.clone();
+        let thumbs = discover_thumbs.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_set_discover_filter(move |f| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_discover_filter(f);
+                rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
+            }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        let cache = cache.clone();
+        let catalog = discover_catalog.clone();
+        let downloads = discover_downloads.clone();
+        let thumbs = discover_thumbs.clone();
         let ui_weak = ui.as_weak();
         ui.on_search_discover(move |q| {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_discover_search(q);
-                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+                rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
             }
         });
     }
 
     {
         let cfg = cfg.clone();
+        let cache = cache.clone();
         let catalog = discover_catalog.clone();
         let downloads = discover_downloads.clone();
+        let thumbs = discover_thumbs.clone();
         let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_install_discover_theme(move |id| {
@@ -836,7 +953,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if let Some(ui) = ui_weak.upgrade() {
                         apply_theme_to_ui(&ui, &installed);
                         rebuild_themes_model(&ui, &cfg.borrow());
-                        rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+                        rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
                         show_toast(&ui, &toast_timer, format!("Installed & applied theme: {}", installed.name), false);
                     }
                 }
@@ -886,6 +1003,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let catalog = discover_catalog.clone();
         let downloads = discover_downloads.clone();
         let cfg = cfg.clone();
+        let cache = cache.clone();
+        let thumbs = discover_thumbs.clone();
         let toast_timer = toast_timer.clone();
         ui.on_download_discover_wallpaper(move |id| {
             let item = catalog
@@ -900,7 +1019,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             downloads.borrow_mut().insert(item.id.clone(), 0.02);
             if let Some(ui) = ui_weak.upgrade() {
-                rebuild_discover_models(&ui, &cfg.borrow(), &catalog.borrow(), &downloads.borrow());
+                rebuild_discover_models(&ui, &cfg.borrow(), &mut cache.borrow_mut(), &catalog.borrow(), &downloads.borrow(), &mut thumbs.borrow_mut());
                 show_toast(&ui, &toast_timer, format!("Downloading {}...", item.title), false);
             }
             let item_id = item.id.clone();
@@ -919,8 +1038,10 @@ fn main() -> Result<(), slint::PlatformError> {
                                     rebuild_discover_models(
                                         &ui,
                                         &br.cfg.borrow(),
+                                        &mut br.cache.borrow_mut(),
                                         &br.catalog.borrow(),
                                         &br.downloads.borrow(),
+                                        &mut br.thumbs.borrow_mut(),
                                     );
                                 }
                             });
@@ -954,8 +1075,10 @@ fn main() -> Result<(), slint::PlatformError> {
                                     rebuild_discover_models(
                                         &ui,
                                         &br.cfg.borrow(),
+                                        &mut br.cache.borrow_mut(),
                                         &br.catalog.borrow(),
                                         &br.downloads.borrow(),
+                                        &mut br.thumbs.borrow_mut(),
                                     );
                                     show_toast(&ui, &br.toast_timer, format!("Downloaded & applied: {}", entry.name), false);
                                 }
@@ -963,8 +1086,10 @@ fn main() -> Result<(), slint::PlatformError> {
                                     rebuild_discover_models(
                                         &ui,
                                         &br.cfg.borrow(),
+                                        &mut br.cache.borrow_mut(),
                                         &br.catalog.borrow(),
                                         &br.downloads.borrow(),
+                                        &mut br.thumbs.borrow_mut(),
                                     );
                                     show_toast(&ui, &br.toast_timer, format!("Download failed: {e}"), true);
                                 }
@@ -1216,30 +1341,14 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cust_defs = cust_lively_defs.clone();
+        let props_model = lively_props_model.clone();
         let ui_weak = ui.as_weak();
         ui.on_open_customize(move |idx| {
             let Some(ui) = ui_weak.upgrade() else { return };
             let visible =
                 filtered_wallpapers(&cfg.borrow(), ui.get_wp_filter(), ui.get_wp_search().as_str());
             if let Some(wp) = visible.get(idx as usize) {
-                open_customize_for_wp(&ui, &cfg.borrow(), wp, &cust_defs);
-            }
-        });
-    }
-
-    {
-        let cfg = cfg.clone();
-        let ui_weak = ui.as_weak();
-        ui.on_open_optimize_for_card(move |idx| {
-            let Some(ui) = ui_weak.upgrade() else { return };
-            let visible =
-                filtered_wallpapers(&cfg.borrow(), ui.get_wp_filter(), ui.get_wp_search().as_str());
-            if let Some(wp) = visible.get(idx as usize) {
-                let p = PathBuf::from(&wp.source);
-                if p.exists() {
-                    populate_import_modal_from_path(&ui, &p);
-                    ui.set_import_modal_open(true);
-                }
+                open_customize_for_wp(&ui, &cfg.borrow(), wp, &cust_defs, &props_model);
             }
         });
     }
@@ -1347,8 +1456,15 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     // ==================== PER-WALLPAPER CUSTOMIZE & LIVELYPROPERTIES ====================
+    thread_local! {
+        static CUST_SAVE_CFG: RefCell<Option<Rc<RefCell<AppConfig>>>> = const { RefCell::new(None) };
+    }
+    CUST_SAVE_CFG.with(|slot| *slot.borrow_mut() = Some(cfg.clone()));
+
     {
         let cfg = cfg.clone();
+        let save_timer = cust_save_timer.clone();
+        let last_ipc = cust_last_ipc.clone();
         let ui_weak = ui.as_weak();
         ui.on_update_cust_settings(move |sat, hue, bri, con, gam, spd, dim, fit_i, fps_i, mute| {
             let Some(ui) = ui_weak.upgrade() else { return };
@@ -1377,28 +1493,69 @@ fn main() -> Result<(), slint::PlatformError> {
                 s.brightness_percent = bri.clamp(40, 180) as u16;
                 s.contrast_percent = con.clamp(50, 180) as u16;
                 s.gamma_percent = gam.clamp(50, 180) as u16;
-                s.speed = spd.clamp(0.25, 2.5);
+                s.speed = spd.clamp(0.25, 8.0);
                 s.dim_percent = dim.clamp(0, 75) as u8;
                 s.fit = fit;
                 s.fps_cap = fps_cap;
                 s.mute_audio = mute;
                 c.set_settings_for(&wp_id, s.clone());
-                let _ = c.save();
                 s
             };
-            let _ = send_command(&EngineCommand::UpdateWallpaperSettings {
-                wallpaper_id: wp_id,
-                settings,
+            let now = Instant::now();
+            if now.duration_since(*last_ipc.borrow()) >= Duration::from_millis(35) {
+                *last_ipc.borrow_mut() = now;
+                let _ = send_command(&EngineCommand::UpdateWallpaperSettings {
+                    wallpaper_id: wp_id,
+                    settings,
+                });
+            }
+            save_timer.start(TimerMode::SingleShot, Duration::from_millis(250), || {
+                CUST_SAVE_CFG.with(|slot| {
+                    if let Some(c) = slot.borrow().as_ref() {
+                        let _ = c.borrow().save();
+                    }
+                });
             });
         });
     }
 
     {
         let cfg = cfg.clone();
+        let save_timer = cust_save_timer.clone();
+        let last_ipc = cust_last_ipc.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_cust_slider_released(move || {
+            save_timer.stop();
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let wp_id = ui.get_cust_wp_id().to_string();
+            let settings = {
+                let c = cfg.borrow();
+                let _ = c.save();
+                if wp_id.is_empty() {
+                    None
+                } else {
+                    Some(c.settings_for(&wp_id))
+                }
+            };
+            if let Some(s) = settings {
+                *last_ipc.borrow_mut() = Instant::now();
+                let _ = send_command(&EngineCommand::UpdateWallpaperSettings {
+                    wallpaper_id: wp_id,
+                    settings: s,
+                });
+            }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
         let cust_defs = cust_lively_defs.clone();
+        let props_model = lively_props_model.clone();
+        let save_timer = cust_save_timer.clone();
         let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_reset_cust_settings(move || {
+            save_timer.stop();
             let Some(ui) = ui_weak.upgrade() else { return };
             let wp_id = ui.get_cust_wp_id().to_string();
             if wp_id.is_empty() {
@@ -1416,7 +1573,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 settings: def,
             });
             if let Some(wp) = wp_opt {
-                open_customize_for_wp(&ui, &cfg.borrow(), &wp, &cust_defs);
+                open_customize_for_wp(&ui, &cfg.borrow(), &wp, &cust_defs, &props_model);
             }
             show_toast(&ui, &toast_timer, "Wallpaper settings reset", false);
         });
@@ -1425,26 +1582,53 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cust_defs = cust_lively_defs.clone();
+        let props_model = lively_props_model.clone();
+        let save_timer = cust_save_timer.clone();
+        let last_ipc = cust_last_ipc.clone();
         let ui_weak = ui.as_weak();
         ui.on_update_lively_prop_num(move |key, val| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            apply_lively_prop_override(&ui, &cfg, &cust_defs, key.as_str(), PropValue::Number(val as f64));
+            apply_lively_prop_override(
+                &ui,
+                &cfg,
+                &cust_defs,
+                &props_model,
+                &save_timer,
+                &last_ipc,
+                key.as_str(),
+                PropValue::Number(val as f64),
+            );
         });
     }
 
     {
         let cfg = cfg.clone();
         let cust_defs = cust_lively_defs.clone();
+        let props_model = lively_props_model.clone();
+        let save_timer = cust_save_timer.clone();
+        let last_ipc = cust_last_ipc.clone();
         let ui_weak = ui.as_weak();
         ui.on_update_lively_prop_bool(move |key, val| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            apply_lively_prop_override(&ui, &cfg, &cust_defs, key.as_str(), PropValue::Bool(val));
+            apply_lively_prop_override(
+                &ui,
+                &cfg,
+                &cust_defs,
+                &props_model,
+                &save_timer,
+                &last_ipc,
+                key.as_str(),
+                PropValue::Bool(val),
+            );
         });
     }
 
     {
         let cfg = cfg.clone();
         let cust_defs = cust_lively_defs.clone();
+        let props_model = lively_props_model.clone();
+        let save_timer = cust_save_timer.clone();
+        let last_ipc = cust_last_ipc.clone();
         let ui_weak = ui.as_weak();
         ui.on_update_lively_prop_color(move |key, hex| {
             let Some(ui) = ui_weak.upgrade() else { return };
@@ -1460,6 +1644,9 @@ fn main() -> Result<(), slint::PlatformError> {
                     &ui,
                     &cfg,
                     &cust_defs,
+                    &props_model,
+                    &save_timer,
+                    &last_ipc,
                     key.as_str(),
                     PropValue::String(normalized.to_ascii_uppercase()),
                 );
@@ -1470,6 +1657,9 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cust_defs = cust_lively_defs.clone();
+        let props_model = lively_props_model.clone();
+        let save_timer = cust_save_timer.clone();
+        let last_ipc = cust_last_ipc.clone();
         let ui_weak = ui.as_weak();
         ui.on_update_lively_prop_text(move |key, text| {
             let Some(ui) = ui_weak.upgrade() else { return };
@@ -1477,6 +1667,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 &ui,
                 &cfg,
                 &cust_defs,
+                &props_model,
+                &save_timer,
+                &last_ipc,
                 key.as_str(),
                 PropValue::String(text.to_string()),
             );
@@ -1541,10 +1734,12 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // ==================== IMPORT & NATIVE VIDEO OPTIMIZER WIZARD ====================
+    // ==================== STREAMLINED LOSSLESS IMPORT MODAL ====================
     {
+        let pending = pending_import_paths.clone();
         let ui_weak = ui.as_weak();
         ui.on_open_import_modal(move || {
+            pending.borrow_mut().clear();
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_import_source_path("".into());
                 ui.set_import_source_name("".into());
@@ -1561,10 +1756,11 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     {
+        let pending = pending_import_paths.clone();
         let ui_weak = ui.as_weak();
         ui.on_browse_import_file(move || {
-            let picked = pick_file_dialog(
-                "Import Wallpaper (Video, ZIP, HTML, GIF, Image)",
+            let picked = pick_files_dialog(
+                "Import Wallpaper(s) (Video, ZIP, HTML, GIF, Image)",
                 &[
                     (
                         "All Wallpapers",
@@ -1575,38 +1771,48 @@ fn main() -> Result<(), slint::PlatformError> {
                     ("Images & GIFs", "*.gif;*.png;*.jpg;*.jpeg;*.webp"),
                 ],
             );
-            if let (Some(path), Some(ui)) = (picked, ui_weak.upgrade()) {
-                populate_import_modal_from_path(&ui, &path);
+            if picked.is_empty() {
+                return;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                if picked.len() == 1 {
+                    let p = picked[0].clone();
+                    if populate_import_modal_from_path(&ui, &p) {
+                        *pending.borrow_mut() = vec![p];
+                    } else {
+                        pending.borrow_mut().clear();
+                    }
+                } else {
+                    let first = picked[0].display().to_string();
+                    let count = picked.len();
+                    *pending.borrow_mut() = picked;
+                    ui.set_import_source_path(first.into());
+                    ui.set_import_source_name(format!("{count} files selected").into());
+                    ui.set_import_source_meta("Lossless batch import · Managed folders".into());
+                    ui.set_import_is_video(false);
+                    ui.set_import_duration_s(0.0);
+                    ui.set_import_status("".into());
+                    ui.set_import_progress(0.0);
+                }
             }
         });
     }
 
     {
+        let pending = pending_import_paths.clone();
         let toast_timer = toast_timer.clone();
         let ui_weak = ui.as_weak();
         ui.on_browse_import_web_folder(move || {
             if let (Some(dir), Some(ui)) = (
-                pick_folder_dialog("Select Web Wallpaper Folder (index.html / project.json)"),
+                pick_folder_dialog("Select Web or Video Wallpaper Folder"),
                 ui_weak.upgrade(),
             ) {
-                match validate_web_wallpaper_folder(&dir) {
-                    Ok((title, entry)) => {
-                        ui.set_import_source_path(dir.display().to_string().into());
-                        ui.set_import_source_name(title.into());
-                        ui.set_import_source_meta(format!("Web Wallpaper Folder · Entry: {entry}").into());
-                        ui.set_import_is_video(false);
-                        ui.set_import_duration_s(0.0);
-                        ui.set_import_trim_start(0.0);
-                        ui.set_import_trim_end(0.0);
-                        ui.set_import_status("".into());
-                        ui.set_import_progress(0.0);
-                    }
-                    Err(msg) => {
-                        ui.set_import_source_path("".into());
-                        ui.set_import_source_name("".into());
-                        ui.set_import_source_meta("".into());
-                        ui.set_import_is_video(false);
-                        ui.set_import_status(msg.clone().into());
+                if populate_import_modal_from_path(&ui, &dir) {
+                    *pending.borrow_mut() = vec![dir];
+                } else {
+                    pending.borrow_mut().clear();
+                    let msg = ui.get_import_status().to_string();
+                    if !msg.is_empty() {
                         show_toast(&ui, &toast_timer, msg, true);
                     }
                 }
@@ -1634,39 +1840,76 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     {
+        let pending = pending_import_paths.clone();
         let ui_weak = ui.as_weak();
         ui.on_start_import_or_optimize(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let src = PathBuf::from(ui.get_import_source_path().as_str());
-            if !src.exists() {
-                ui.set_import_status("Please select a valid file or folder.".into());
+            let mut paths: Vec<PathBuf> = pending
+                .borrow()
+                .iter()
+                .filter(|p| p.exists())
+                .cloned()
+                .collect();
+            if paths.is_empty() {
+                let src = PathBuf::from(ui.get_import_source_path().as_str());
+                if src.exists() {
+                    paths.push(src);
+                }
+            }
+            if paths.is_empty() {
+                ui.set_import_status("Please select valid file(s) or a folder.".into());
                 return;
             }
-            let preset = OptimizePreset::from_index(ui.get_import_preset_index());
-            let trim_s = ui.get_import_trim_start() as f64;
-            let trim_e = ui.get_import_trim_end() as f64;
+            pending.borrow_mut().clear();
             ui.set_import_busy(true);
             ui.set_import_progress(0.02);
-            ui.set_import_status("Starting import...".into());
+            ui.set_import_status("Starting lossless import...".into());
             let prog_ui = ui.as_weak();
             std::thread::spawn(move || {
-                let res = import_any_path_batch(&src, preset, trim_s, trim_e, |p, msg| {
-                    let w = prog_ui.clone();
-                    let status_s = msg.to_string();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = w.upgrade() {
-                            ui.set_import_progress(p);
-                            ui.set_import_status(status_s.into());
+                let total = paths.len().max(1) as f32;
+                let mut all_entries: Vec<WallpaperEntry> = Vec::new();
+                let mut first_err: Option<String> = None;
+                for (i, src) in paths.iter().enumerate() {
+                    let base = i as f32 / total;
+                    let span = 1.0 / total;
+                    let res = import_any_path_batch(
+                        src,
+                        OptimizePreset::KeepOriginal,
+                        0.0,
+                        0.0,
+                        |p, msg| {
+                            let w = prog_ui.clone();
+                            let status_s = msg.to_string();
+                            let pct = base + p * span;
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = w.upgrade() {
+                                    ui.set_import_progress(pct);
+                                    ui.set_import_status(status_s.into());
+                                }
+                            });
+                        },
+                    );
+                    match res {
+                        Ok(mut entries) => all_entries.append(&mut entries),
+                        Err(e) => {
+                            if first_err.is_none() {
+                                first_err = Some(e);
+                            }
                         }
-                    });
-                });
+                    }
+                }
+                let final_res = if !all_entries.is_empty() {
+                    Ok(all_entries)
+                } else {
+                    Err(first_err.unwrap_or_else(|| "No valid wallpapers imported.".into()))
+                };
                 let _ = slint::invoke_from_event_loop(move || {
                     IMPORT_BRIDGE.with(|b| {
                         let borrow = b.borrow();
                         let Some(br) = borrow.as_ref() else { return };
                         let Some(ui) = br.ui.upgrade() else { return };
                         ui.set_import_busy(false);
-                        match res {
+                        match final_res {
                             Ok(entries) => {
                                 let count = entries.len();
                                 let mon_idx = ui.get_active_monitor_index().max(0) as u32;
@@ -1730,6 +1973,99 @@ fn main() -> Result<(), slint::PlatformError> {
             let mut c = cfg.borrow_mut();
             c.start_engine_with_windows = on;
             let _ = c.save();
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        let telem_cache = telem_cache.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_toggle_show_resource_stats(move |on| {
+            {
+                let mut c = cfg.borrow_mut();
+                c.show_resource_stats = on;
+                let _ = c.save();
+                let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_show_resource_stats(on);
+                if on {
+                    refresh_telemetry(&ui, &mut telem_cache.borrow_mut(), true);
+                }
+            }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        ui.on_toggle_audio_reactive(move |on| {
+            let mut c = cfg.borrow_mut();
+            c.suspension.audio_reactive_input = on;
+            let _ = c.save();
+            let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_toggle_playlist_enabled(move |on| {
+            {
+                let mut c = cfg.borrow_mut();
+                c.playlist.enabled = on;
+                let _ = c.save();
+                let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_playlist_enabled(on);
+            }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        ui.on_toggle_playlist_shuffle(move |on| {
+            let mut c = cfg.borrow_mut();
+            c.playlist.shuffle = on;
+            let _ = c.save();
+            let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        let cache = cache.clone();
+        let toast_timer = toast_timer.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_next_playlist_wallpaper(move || {
+            let _ = send_command(&EngineCommand::NextPlaylistWallpaper);
+            if let Ok(EngineResponse::Config(c)) = send_command(&EngineCommand::GetConfig) {
+                *cfg.borrow_mut() = c;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_ui_from_config(&ui, &cfg.borrow(), &mut cache.borrow_mut());
+                show_toast(&ui, &toast_timer, "Switched to next wallpaper", false);
+            }
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        ui.on_toggle_schedule_enabled(move |on| {
+            let mut c = cfg.borrow_mut();
+            c.schedule.enabled = on;
+            let _ = c.save();
+            let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+        });
+    }
+
+    {
+        let cfg = cfg.clone();
+        ui.on_toggle_schedule_switch_theme(move |on| {
+            let mut c = cfg.borrow_mut();
+            c.schedule.switch_app_theme = on;
+            let _ = c.save();
+            let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
         });
     }
 
@@ -2093,6 +2429,9 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let cfg = cfg.clone();
         let cust_defs = cust_lively_defs.clone();
+        let props_model = lively_props_model.clone();
+        let save_timer = cust_save_timer.clone();
+        let last_ipc = cust_last_ipc.clone();
         let ui_weak = ui.as_weak();
         ui.on_picker_chosen(move |target, idx| {
             let Some(ui) = ui_weak.upgrade() else { return };
@@ -2122,7 +2461,16 @@ fn main() -> Result<(), slint::PlatformError> {
                         PropValue::Number(idx as f64)
                     }
                 };
-                apply_lively_prop_override(&ui, &cfg, &cust_defs, prop_key, prop_val);
+                apply_lively_prop_override(
+                    &ui,
+                    &cfg,
+                    &cust_defs,
+                    &props_model,
+                    &save_timer,
+                    &last_ipc,
+                    prop_key,
+                    prop_val,
+                );
                 return;
             }
 
@@ -2238,9 +2586,85 @@ fn main() -> Result<(), slint::PlatformError> {
                         ui.get_cust_mute(),
                     );
                 }
+                "playlist-source" => {
+                    ui.set_playlist_source_index(idx);
+                    let mut c = cfg.borrow_mut();
+                    c.playlist.source = match idx {
+                        1 => PlaylistSource::All,
+                        2 => PlaylistSource::Video,
+                        3 => PlaylistSource::Web,
+                        _ => PlaylistSource::Favorites,
+                    };
+                    let _ = c.save();
+                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                }
+                "playlist-interval" => {
+                    ui.set_playlist_interval_index(idx);
+                    let mins = match idx {
+                        0 => 5,
+                        1 => 15,
+                        2 => 30,
+                        3 => 60,
+                        4 => 180,
+                        _ => 1440,
+                    };
+                    let mut c = cfg.borrow_mut();
+                    c.playlist.interval_minutes = mins;
+                    let _ = c.save();
+                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                }
+                "schedule-day-hour" => {
+                    let clamped = idx.clamp(0, 6);
+                    ui.set_schedule_day_hour_index(clamped);
+                    let mut c = cfg.borrow_mut();
+                    c.schedule.day_start_hour = (clamped + 5) as u8;
+                    let _ = c.save();
+                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                }
+                "schedule-night-hour" => {
+                    let clamped = idx.clamp(0, 6);
+                    ui.set_schedule_night_hour_index(clamped);
+                    let mut c = cfg.borrow_mut();
+                    c.schedule.night_start_hour = (clamped + 17) as u8;
+                    let _ = c.save();
+                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                }
+                "schedule-day-theme" => {
+                    let (id, label) = match idx {
+                        1 => ("true-dark", "True Dark"),
+                        2 => ("midnight-blue", "Midnight Blue"),
+                        3 => ("nord-frost", "Nord Frost"),
+                        4 => ("emerald-slate", "Emerald Slate"),
+                        _ => ("clean-light", "Clean Light"),
+                    };
+                    ui.set_schedule_day_theme_label(label.into());
+                    let mut c = cfg.borrow_mut();
+                    c.schedule.day_theme_id = id.into();
+                    let _ = c.save();
+                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                }
+                "schedule-night-theme" => {
+                    let (id, label) = match idx {
+                        1 => ("oled-black", "OLED Pitch Black"),
+                        2 => ("midnight-blue", "Midnight Blue"),
+                        3 => ("nord-frost", "Nord Frost"),
+                        4 => ("synthwave-glass", "Synthwave Neon"),
+                        5 => ("emerald-slate", "Emerald Slate"),
+                        _ => ("true-dark", "True Dark"),
+                    };
+                    ui.set_schedule_night_theme_label(label.into());
+                    let mut c = cfg.borrow_mut();
+                    c.schedule.night_theme_id = id.into();
+                    let _ = c.save();
+                    let _ = send_command(&EngineCommand::ApplyFullConfig(c.clone()));
+                }
                 _ => {}
             }
         });
+    }
+
+    if ui.get_active_nav() == 1 {
+        ui.invoke_refresh_discover();
     }
 
     ui.run()
@@ -2309,11 +2733,14 @@ fn rebuild_themes_model(ui: &AppWindow, cfg: &AppConfig) {
 fn rebuild_discover_models(
     ui: &AppWindow,
     cfg: &AppConfig,
+    cache: &mut StudioCache,
     catalog: &DiscoverCatalog,
     downloads: &HashMap<String, f32>,
+    discover_thumbs: &mut HashMap<String, Image>,
 ) {
     ui.set_discover_live_synced(catalog.is_live_synced);
     let q = ui.get_discover_search().trim().to_ascii_lowercase();
+    let d_filter = ui.get_discover_filter();
     let installed_themes: HashSet<String> = load_all_themes()
         .into_iter()
         .map(|t| t.id.to_ascii_lowercase())
@@ -2361,17 +2788,50 @@ fn rebuild_discover_models(
         .wallpapers
         .iter()
         .filter(|w| {
-            q.is_empty()
+            let matches_q = q.is_empty()
                 || w.title.to_ascii_lowercase().contains(&q)
                 || w.author.to_ascii_lowercase().contains(&q)
                 || w.kind.to_ascii_lowercase().contains(&q)
+                || w.tags.iter().any(|tag| tag.to_ascii_lowercase().contains(&q));
+            let matches_cat = match d_filter {
+                1 => w.tags.iter().any(|t| t.to_ascii_lowercase().contains("audio")),
+                2 => w.tags.iter().any(|t| {
+                    let tl = t.to_ascii_lowercase();
+                    tl.contains("interactive") || tl.contains("fluid")
+                }),
+                3 => w.tags.iter().any(|t| {
+                    let tl = t.to_ascii_lowercase();
+                    tl.contains("shader")
+                        || tl.contains("webgl")
+                        || tl.contains("ocean")
+                        || tl.contains("rain")
+                        || tl.contains("cosmic")
+                        || tl.contains("ambient")
+                }),
+                4 => w.tags.iter().any(|t| t.to_ascii_lowercase().contains("clock")),
+                _ => true,
+            };
+            matches_q && matches_cat
         })
         .map(|w| {
             let hint = w.bundled_source_hint.as_deref().unwrap_or(&w.title);
-            let is_installed = cfg.wallpapers.iter().any(|local| {
+            let local_match = cfg.wallpapers.iter().find(|local| {
                 local.id.eq_ignore_ascii_case(&w.id) || local.name.eq_ignore_ascii_case(hint)
             });
+            let is_installed = local_match.is_some();
             let prog = downloads.get(&w.id).copied();
+            let resolved_thumb: Option<Image> = if let Some(img) = discover_thumbs.get(&w.id) {
+                Some(img.clone())
+            } else if let Some(p) = cached_thumb_path(&w.id) {
+                decode_wic_file_cover(&p.display().to_string(), 384, 216).map(|rgba| {
+                    let img = rgba_to_image(&rgba, 384, 216);
+                    discover_thumbs.insert(w.id.clone(), img.clone());
+                    img
+                })
+            } else {
+                local_match.map(|local| cache.get_thumb(local))
+            };
+            let has_thumb = resolved_thumb.is_some();
             UiDiscoverWallpaper {
                 id: w.id.clone().into(),
                 title: w.title.clone().into(),
@@ -2385,6 +2845,8 @@ fn rebuild_discover_models(
                 is_downloading: prog.is_some(),
                 progress: prog.unwrap_or(0.0),
                 accent: parse_slint_color(&w.preview_accent),
+                has_thumb,
+                thumbnail: resolved_thumb.unwrap_or_default(),
             }
         })
         .collect();
@@ -2411,6 +2873,43 @@ fn sync_ui_from_config(ui: &AppWindow, cfg: &AppConfig, cache: &mut StudioCache)
     ui.set_accent_color(parse_slint_color(&cfg.accent_hex));
     ui.set_engine_paused(cfg.engine_paused);
     ui.set_start_with_windows(cfg.start_engine_with_windows);
+    ui.set_show_resource_stats(cfg.show_resource_stats);
+    ui.set_audio_reactive_input(cfg.suspension.audio_reactive_input);
+    ui.set_playlist_enabled(cfg.playlist.enabled);
+    ui.set_playlist_source_index(match cfg.playlist.source {
+        PlaylistSource::All => 1,
+        PlaylistSource::Video => 2,
+        PlaylistSource::Web => 3,
+        PlaylistSource::Favorites => 0,
+    });
+    ui.set_playlist_interval_index(match cfg.playlist.interval_minutes {
+        0..=10 => 0,
+        11..=20 => 1,
+        21..=45 => 2,
+        46..=120 => 3,
+        121..=360 => 4,
+        _ => 5,
+    });
+    ui.set_playlist_shuffle(cfg.playlist.shuffle);
+    ui.set_schedule_enabled(cfg.schedule.enabled);
+    ui.set_schedule_day_hour_index((cfg.schedule.day_start_hour as i32 - 5).clamp(0, 6));
+    ui.set_schedule_night_hour_index((cfg.schedule.night_start_hour as i32 - 17).clamp(0, 6));
+    ui.set_schedule_switch_theme(cfg.schedule.switch_app_theme);
+    ui.set_schedule_day_theme_label(match cfg.schedule.day_theme_id.as_str() {
+        "true-dark" => "True Dark",
+        "midnight-blue" => "Midnight Blue",
+        "nord-frost" => "Nord Frost",
+        "emerald-slate" => "Emerald Slate",
+        _ => "Clean Light",
+    }.into());
+    ui.set_schedule_night_theme_label(match cfg.schedule.night_theme_id.as_str() {
+        "oled-black" => "OLED Pitch Black",
+        "midnight-blue" => "Midnight Blue",
+        "nord-frost" => "Nord Frost",
+        "synthwave-glass" => "Synthwave Neon",
+        "emerald-slate" => "Emerald Slate",
+        _ => "True Dark",
+    }.into());
 
     ui.set_fullscreen_action_index(match cfg.suspension.fullscreen_pause {
         PauseAction::KeepRunning => 1,
@@ -2638,6 +3137,7 @@ fn open_customize_for_wp(
     cfg: &AppConfig,
     wp: &WallpaperEntry,
     cust_defs: &Rc<RefCell<Vec<LivelyPropDef>>>,
+    props_model: &Rc<VecModel<UiLivelyProp>>,
 ) {
     let s = cfg.settings_for(&wp.id);
     ui.set_cust_is_web(wp.kind == WallpaperKind::WebHelper);
@@ -2649,7 +3149,7 @@ fn open_customize_for_wp(
     ui.set_cust_brightness(s.brightness_percent as i32);
     ui.set_cust_contrast(s.contrast_percent as i32);
     ui.set_cust_gamma(s.gamma_percent as i32);
-    ui.set_cust_speed(s.speed);
+    ui.set_cust_speed(s.speed.clamp(0.25, 8.0));
     ui.set_cust_dim(s.dim_percent as i32);
     ui.set_cust_fit_index(match s.fit {
         FitMode::Fill => 0,
@@ -2664,6 +3164,12 @@ fn open_customize_for_wp(
         60 => 4,
         _ => 0,
     });
+    let has_audio = match wp.kind {
+        WallpaperKind::Video => probe_video_has_audio(Path::new(&wp.source)),
+        WallpaperKind::WebHelper => detect_web_has_audio(Path::new(&wp.source)),
+        _ => false,
+    };
+    ui.set_cust_has_audio(has_audio);
     ui.set_cust_mute(s.mute_audio);
 
     let defs = if wp.kind == WallpaperKind::WebHelper {
@@ -2672,99 +3178,102 @@ fn open_customize_for_wp(
         Vec::new()
     };
     *cust_defs.borrow_mut() = defs.clone();
-    sync_lively_props_ui(ui, &defs);
+    sync_lively_props_ui(props_model, &defs);
     ui.set_customize_modal_open(true);
 }
 
-fn sync_lively_props_ui(ui: &AppWindow, defs: &[LivelyPropDef]) {
-    let ui_props: Vec<UiLivelyProp> = defs
-        .iter()
-        .map(|d| {
-            let (kind, num_val, bool_val, text_val, opt_label, swatch) = match d.kind {
-                LivelyPropKind::Slider => {
-                    let n = match d.value {
-                        PropValue::Number(v) => v as f32,
-                        _ => d.min as f32,
-                    };
-                    (0, n, false, String::new(), String::new(), Color::from_rgb_u8(56, 189, 248))
-                }
-                LivelyPropKind::Checkbox => {
-                    let b = match d.value {
-                        PropValue::Bool(v) => v,
-                        _ => false,
-                    };
-                    (1, 0.0, b, String::new(), String::new(), Color::from_rgb_u8(56, 189, 248))
-                }
-                LivelyPropKind::Dropdown => {
-                    let idx = match d.value {
-                        PropValue::Number(v) => v.round().max(0.0) as usize,
-                        _ => 0,
-                    };
-                    let lbl = d
-                        .options
-                        .get(idx)
-                        .cloned()
-                        .unwrap_or_else(|| format!("Option {}", idx + 1));
-                    (2, idx as f32, false, String::new(), lbl, Color::from_rgb_u8(56, 189, 248))
-                }
-                LivelyPropKind::FolderDropdown => {
-                    let raw = match &d.value {
-                        PropValue::String(s) => s.clone(),
-                        _ => String::new(),
-                    };
-                    let lbl = raw
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                        .or_else(|| d.options.first().cloned())
-                        .unwrap_or_else(|| "Select file".into());
-                    (2, 0.0, false, raw, lbl, Color::from_rgb_u8(56, 189, 248))
-                }
-                LivelyPropKind::Color => {
-                    let hex = match &d.value {
-                        PropValue::String(s) => s.clone(),
-                        _ => "#000000".into(),
-                    };
-                    let col = parse_slint_color(&hex);
-                    (3, 0.0, false, hex, String::new(), col)
-                }
-                LivelyPropKind::Label => {
-                    (4, 0.0, false, String::new(), String::new(), Color::from_rgb_u8(56, 189, 248))
-                }
-                LivelyPropKind::TextInput => {
-                    let txt = match &d.value {
-                        PropValue::String(s) => s.clone(),
-                        _ => String::new(),
-                    };
-                    (5, 0.0, false, txt, String::new(), Color::from_rgb_u8(56, 189, 248))
-                }
-                LivelyPropKind::Button => {
-                    (6, 0.0, false, String::new(), String::new(), Color::from_rgb_u8(56, 189, 248))
-                }
+fn build_ui_lively_prop(d: &LivelyPropDef) -> UiLivelyProp {
+    let (kind, num_val, bool_val, text_val, opt_label, swatch) = match d.kind {
+        LivelyPropKind::Slider => {
+            let n = match d.value {
+                PropValue::Number(v) => v as f32,
+                _ => d.min as f32,
             };
-            UiLivelyProp {
-                key: d.key.clone().into(),
-                label: d.label.clone().into(),
-                kind,
-                num_val,
-                min_val: d.min as f32,
-                max_val: d.max.max(d.min + 0.01) as f32,
-                step_val: d.step as f32,
-                bool_val,
-                text_val: text_val.into(),
-                option_label: opt_label.into(),
-                swatch_color: swatch,
-            }
-        })
-        .collect();
-    ui.set_lively_props(ModelRc::new(VecModel::from(ui_props)));
+            (0, n, false, String::new(), String::new(), Color::from_rgb_u8(56, 189, 248))
+        }
+        LivelyPropKind::Checkbox => {
+            let b = match d.value {
+                PropValue::Bool(v) => v,
+                _ => false,
+            };
+            (1, 0.0, b, String::new(), String::new(), Color::from_rgb_u8(56, 189, 248))
+        }
+        LivelyPropKind::Dropdown => {
+            let idx = match d.value {
+                PropValue::Number(v) => v.round().max(0.0) as usize,
+                _ => 0,
+            };
+            let lbl = d
+                .options
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| format!("Option {}", idx + 1));
+            (2, idx as f32, false, String::new(), lbl, Color::from_rgb_u8(56, 189, 248))
+        }
+        LivelyPropKind::FolderDropdown => {
+            let raw = match &d.value {
+                PropValue::String(s) => s.clone(),
+                _ => String::new(),
+            };
+            let lbl = raw
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| d.options.first().cloned())
+                .unwrap_or_else(|| "Select file".into());
+            (2, 0.0, false, raw, lbl, Color::from_rgb_u8(56, 189, 248))
+        }
+        LivelyPropKind::Color => {
+            let hex = match &d.value {
+                PropValue::String(s) => s.clone(),
+                _ => "#000000".into(),
+            };
+            let col = parse_slint_color(&hex);
+            (3, 0.0, false, hex, String::new(), col)
+        }
+        LivelyPropKind::Label => {
+            (4, 0.0, false, String::new(), String::new(), Color::from_rgb_u8(56, 189, 248))
+        }
+        LivelyPropKind::TextInput => {
+            let txt = match &d.value {
+                PropValue::String(s) => s.clone(),
+                _ => String::new(),
+            };
+            (5, 0.0, false, txt, String::new(), Color::from_rgb_u8(56, 189, 248))
+        }
+        LivelyPropKind::Button => {
+            (6, 0.0, false, String::new(), String::new(), Color::from_rgb_u8(56, 189, 248))
+        }
+    };
+    UiLivelyProp {
+        key: d.key.clone().into(),
+        label: d.label.clone().into(),
+        kind,
+        num_val,
+        min_val: d.min as f32,
+        max_val: d.max.max(d.min + 0.01) as f32,
+        step_val: d.step as f32,
+        bool_val,
+        text_val: text_val.into(),
+        option_label: opt_label.into(),
+        swatch_color: swatch,
+    }
 }
 
+fn sync_lively_props_ui(props_model: &Rc<VecModel<UiLivelyProp>>, defs: &[LivelyPropDef]) {
+    let ui_props: Vec<UiLivelyProp> = defs.iter().map(build_ui_lively_prop).collect();
+    props_model.set_vec(ui_props);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply_lively_prop_override(
     ui: &AppWindow,
     cfg: &Rc<RefCell<AppConfig>>,
     cust_defs: &Rc<RefCell<Vec<LivelyPropDef>>>,
+    props_model: &Rc<VecModel<UiLivelyProp>>,
+    save_timer: &Rc<Timer>,
+    last_ipc: &Rc<RefCell<Instant>>,
     key: &str,
     val: PropValue,
 ) {
@@ -2772,28 +3281,51 @@ fn apply_lively_prop_override(
     if wp_id.is_empty() {
         return;
     }
+    let is_numeric = matches!(val, PropValue::Number(_));
     let settings = {
         let mut c = cfg.borrow_mut();
         let mut s = c.settings_for(&wp_id);
         s.lively_overrides.insert(key.to_string(), val.clone());
         c.set_settings_for(&wp_id, s.clone());
-        let _ = c.save();
+        if !is_numeric {
+            let _ = c.save();
+        }
         s
     };
     {
         let mut defs = cust_defs.borrow_mut();
-        if let Some(d) = defs.iter_mut().find(|d| d.key == key) {
+        if let Some((pos, d)) = defs.iter_mut().enumerate().find(|(_, d)| d.key == key) {
             d.value = val;
+            let row = build_ui_lively_prop(d);
+            if pos < props_model.row_count() {
+                props_model.set_row_data(pos, row);
+            }
         }
-        sync_lively_props_ui(ui, &defs);
     }
-    let _ = send_command(&EngineCommand::UpdateWallpaperSettings {
-        wallpaper_id: wp_id,
-        settings,
-    });
+    if is_numeric {
+        let now = Instant::now();
+        if now.duration_since(*last_ipc.borrow()) >= Duration::from_millis(35) {
+            *last_ipc.borrow_mut() = now;
+            let _ = send_command(&EngineCommand::UpdateWallpaperSettings {
+                wallpaper_id: wp_id,
+                settings,
+            });
+        }
+        let cfg_clone = cfg.clone();
+        // Use a dedicated save timer callback without replacing ModelRc
+        save_timer.start(TimerMode::SingleShot, Duration::from_millis(250), move || {
+            let _ = cfg_clone.borrow().save();
+        });
+    } else {
+        *last_ipc.borrow_mut() = Instant::now();
+        let _ = send_command(&EngineCommand::UpdateWallpaperSettings {
+            wallpaper_id: wp_id,
+            settings,
+        });
+    }
 }
 
-fn populate_import_modal_from_path(ui: &AppWindow, path: &Path) {
+fn populate_import_modal_from_path(ui: &AppWindow, path: &Path) -> bool {
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -2813,24 +3345,23 @@ fn populate_import_modal_from_path(ui: &AppWindow, path: &Path) {
     ui.set_import_trim_end(0.0);
     ui.set_import_status("".into());
     ui.set_import_progress(0.0);
+    ui.set_import_preset_index(0);
 
     if is_video {
         if let Some(info) = probe_video_info(path) {
             ui.set_import_duration_s(info.duration_s as f32);
             ui.set_import_source_meta(
                 format!(
-                    "{}x{} · {:.0} FPS · {:.1}s · {:.1} MB",
+                    "{}x{} · {:.0} FPS · {:.1}s · {:.1} MB · Lossless Copy",
                     info.width, info.height, info.fps, info.duration_s, info.size_mb
                 )
                 .into(),
             );
-            // Recommend 1080p optimization automatically for >1080p 4K clips!
-            ui.set_import_preset_index(if info.width > 1920 || info.height > 1080 { 1 } else { 0 });
         } else {
             ui.set_import_duration_s(0.0);
-            ui.set_import_source_meta("Video file".into());
-            ui.set_import_preset_index(1);
+            ui.set_import_source_meta("Video file · Lossless Copy".into());
         }
+        true
     } else if ext == "zip" {
         let payload = studio_core::library::inspect_zip_central_dir(path);
         let meta = match payload {
@@ -2845,23 +3376,37 @@ fn populate_import_modal_from_path(ui: &AppWindow, path: &Path) {
         };
         ui.set_import_source_meta(meta.into());
         ui.set_import_duration_s(0.0);
+        true
     } else if path.is_dir() {
+        ui.set_import_duration_s(0.0);
         match validate_web_wallpaper_folder(path) {
             Ok((title, entry)) => {
                 ui.set_import_source_name(title.into());
                 ui.set_import_source_meta(format!("Web Wallpaper Folder · Entry: {entry}").into());
+                true
             }
-            Err(msg) => {
-                ui.set_import_source_path("".into());
-                ui.set_import_source_name("".into());
-                ui.set_import_source_meta("".into());
-                ui.set_import_status(msg.into());
+            Err(_) => {
+                let found = scan_directory_entries(path, false);
+                if !found.is_empty() {
+                    ui.set_import_source_meta(
+                        format!("Video Folder · {} wallpaper(s) · Lossless Copy", found.len()).into(),
+                    );
+                    true
+                } else {
+                    ui.set_import_source_path("".into());
+                    ui.set_import_source_name("".into());
+                    ui.set_import_source_meta("".into());
+                    ui.set_import_status(
+                        "Folder has no index.html, manifest, or supported video files.".into(),
+                    );
+                    false
+                }
             }
         }
-        ui.set_import_duration_s(0.0);
     } else {
-        ui.set_import_source_meta(format!("{} File", ext.to_ascii_uppercase()).into());
+        ui.set_import_source_meta(format!("{} File · Lossless Copy", ext.to_ascii_uppercase()).into());
         ui.set_import_duration_s(0.0);
+        true
     }
 }
 

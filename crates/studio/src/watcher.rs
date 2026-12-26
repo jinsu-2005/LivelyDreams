@@ -191,7 +191,7 @@ fn watch_single_dir(
                 hdir,
                 buf.as_mut_ptr() as *mut _,
                 buf.len() as u32,
-                false,
+                true,
                 filter,
                 None,
                 Some(&mut ov),
@@ -209,7 +209,7 @@ fn watch_single_dir(
                 if stop_flag.load(Ordering::Relaxed) {
                     break;
                 }
-                if bytes > 0 && last_fire.elapsed() >= Duration::from_millis(650) {
+                if bytes > 0 && has_relevant_change(&buf[..(bytes as usize).min(buf.len())]) && last_fire.elapsed() >= Duration::from_millis(650) {
                     // Brief settle wait so Explorer finishes writing newly copied files
                     std::thread::sleep(Duration::from_millis(350));
                     if !stop_flag.load(Ordering::Relaxed) {
@@ -226,4 +226,46 @@ fn watch_single_dir(
         let _ = CloseHandle(io_evt);
         let _ = CloseHandle(hdir);
     }
+}
+
+/// Filters out internal noisy writes (`settings.json`, staging dirs, write probes)
+/// so dragging Customize sliders never triggers a full library rescan loop!
+fn has_relevant_change(bytes: &[u8]) -> bool {
+    let mut offset = 0usize;
+    while offset + 12 <= bytes.len() {
+        let next_off = u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]) as usize;
+        let name_len = u32::from_le_bytes([
+            bytes[offset + 8],
+            bytes[offset + 9],
+            bytes[offset + 10],
+            bytes[offset + 11],
+        ]) as usize;
+        let name_start = offset + 12;
+        let name_end = (name_start + name_len).min(bytes.len());
+        if name_end > name_start {
+            let u16s: Vec<u16> = bytes[name_start..name_end]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            let name = String::from_utf16_lossy(&u16s).to_ascii_lowercase();
+            let noisy = name.ends_with("settings.json")
+                || name.contains(".import-staging-")
+                || name.ends_with(".ld_write_probe")
+                || name.ends_with(".tmp")
+                || name.ends_with(".part");
+            if !noisy {
+                return true;
+            }
+        }
+        if next_off == 0 {
+            break;
+        }
+        offset = offset.saturating_add(next_off);
+    }
+    false
 }

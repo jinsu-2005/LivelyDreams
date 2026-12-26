@@ -23,7 +23,8 @@ use windows::Win32::Media::MediaFoundation::{
     MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_DISABLE_THROTTLING,
     MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
     MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
+    MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -32,13 +33,14 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, FileOpenDialog, IFileOpenDialog,
-    SetWindowSubclass, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
-    HDROP, SIGDN_FILESYSPATH,
+    SetWindowSubclass, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, HDROP, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, WM_DROPFILES};
 
 const MF_VIDEO_INTERLACE_PROGRESSIVE: u32 = 2;
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptimizePreset {
     KeepOriginal,
@@ -46,6 +48,7 @@ pub enum OptimizePreset {
     Eco720p24,
 }
 
+#[allow(dead_code)]
 impl OptimizePreset {
     pub fn from_index(idx: i32) -> Self {
         match idx {
@@ -75,6 +78,7 @@ pub struct OptimizeRequest {
 }
 
 /// Opens a native Win32 COM `IFileOpenDialog` on a dedicated STA thread (never freezes winit/Slint!).
+#[allow(dead_code)]
 pub fn pick_file_dialog(title: &str, filters: &[(&str, &str)]) -> Option<PathBuf> {
     let title = title.to_string();
     let owned_filters: Vec<(String, String)> = filters
@@ -85,6 +89,116 @@ pub fn pick_file_dialog(title: &str, filters: &[(&str, &str)]) -> Option<PathBuf
         .join()
         .ok()
         .flatten()
+}
+
+/// Opens a native Win32 multi-select COM `IFileOpenDialog` on a dedicated STA thread.
+pub fn pick_files_dialog(title: &str, filters: &[(&str, &str)]) -> Vec<PathBuf> {
+    let title = title.to_string();
+    let owned_filters: Vec<(String, String)> = filters
+        .iter()
+        .map(|(n, s)| ((*n).to_string(), (*s).to_string()))
+        .collect();
+    std::thread::spawn(move || pick_files_sta(&title, &owned_filters))
+        .join()
+        .ok()
+        .unwrap_or_default()
+}
+
+fn pick_files_sta(title: &str, filters: &[(String, String)]) -> Vec<PathBuf> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = (|| -> Vec<PathBuf> {
+            let Ok(dialog): Result<IFileOpenDialog, _> =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+            else {
+                return Vec::new();
+            };
+            let Ok(mut opts) = dialog.GetOptions() else {
+                return Vec::new();
+            };
+            opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT;
+            if dialog.SetOptions(opts).is_err() {
+                return Vec::new();
+            }
+            let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+            let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
+            let wide_pairs: Vec<(Vec<u16>, Vec<u16>)> = filters
+                .iter()
+                .map(|(n, s)| {
+                    (
+                        n.encode_utf16().chain(std::iter::once(0)).collect(),
+                        s.encode_utf16().chain(std::iter::once(0)).collect(),
+                    )
+                })
+                .collect();
+            let specs: Vec<COMDLG_FILTERSPEC> = wide_pairs
+                .iter()
+                .map(|(n, s)| COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(n.as_ptr()),
+                    pszSpec: PCWSTR(s.as_ptr()),
+                })
+                .collect();
+            if !specs.is_empty() {
+                let _ = dialog.SetFileTypes(&specs);
+                let _ = dialog.SetFileTypeIndex(1);
+            }
+            if dialog.Show(HWND::default()).is_err() {
+                return Vec::new();
+            }
+            let Ok(items) = dialog.GetResults() else {
+                return Vec::new();
+            };
+            let count = items.GetCount().unwrap_or(0);
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                if let Ok(item) = items.GetItemAt(i) {
+                    if let Ok(raw_pwstr) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                        if let Ok(s) = raw_pwstr.to_string() {
+                            if !s.is_empty() {
+                                out.push(PathBuf::from(s));
+                            }
+                        }
+                        CoTaskMemFree(Some(raw_pwstr.0 as *const _));
+                    }
+                }
+            }
+            out
+        })();
+        CoUninitialize();
+        result
+    }
+}
+
+/// Probes whether a video file actually contains an audio stream via Windows Media Foundation.
+pub fn probe_video_has_audio(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_err() {
+            return false;
+        }
+        let has_audio = (|| -> bool {
+            let mut attrs = None;
+            if MFCreateAttributes(&mut attrs, 1).is_err() {
+                return false;
+            }
+            let Some(attrs) = attrs else { return false };
+            let wide: Vec<u16> = clean_path_str(path)
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let Ok(reader) = MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), &attrs) else {
+                return false;
+            };
+            reader
+                .GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0)
+                .is_ok()
+        })();
+        let _ = MFShutdown();
+        has_audio
+    }
 }
 
 /// Opens a native Win32 COM folder picker (`FOS_PICKFOLDERS`) on a dedicated STA thread.
@@ -741,18 +855,109 @@ fn read_project_json_meta(dir: &Path) -> Option<(Option<String>, Option<String>)
     Some((title, file))
 }
 
-/// Imports a single wallpaper file (`.mp4`/`.webm`/`.mkv`/`.mov`/`.zip`/`.html`/`.gif`/image)
-/// or validated Web Wallpaper folder into the Managed Library cleanly.
+/// Imports a wallpaper file (`.mp4`/`.webm`/`.mkv`/`.mov`/`.zip`/`.html`/`.gif`/image)
+/// OR folder (Web wallpaper folder, single-video folder, or multi-video/collection folder)
+/// into clean individual managed folders inside the active library directory.
 pub fn import_any_path_batch(
     source_path: &Path,
     preset: OptimizePreset,
     trim_start_s: f64,
     trim_end_s: f64,
-    on_progress: impl FnMut(f32, &str),
+    mut on_progress: impl FnMut(f32, &str),
 ) -> Result<Vec<WallpaperEntry>, String> {
     if source_path.is_dir() {
-        validate_web_wallpaper_folder(source_path)?;
+        // Case 1: valid Web wallpaper folder (index.html / project.json / HTML LivelyInfo.json)
+        if validate_web_wallpaper_folder(source_path).is_ok() {
+            let one = import_into_managed_library(
+                source_path,
+                preset,
+                trim_start_s,
+                trim_end_s,
+                on_progress,
+            )?;
+            return Ok(vec![one]);
+        }
+
+        // Case 2: video / ZIP / web-subfolder collection folder — copy each item into its own managed folder!
+        let mut items: Vec<PathBuf> = fs::read_dir(source_path)
+            .map_err(|e| format!("Cannot read folder: {e}"))?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                if p.is_dir() {
+                    validate_web_wallpaper_folder(p).is_ok()
+                } else {
+                    let ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    matches!(
+                        ext.as_str(),
+                        "mp4" | "webm" | "mkv" | "mov" | "avi" | "zip" | "html" | "htm" | "gif" | "png" | "jpg" | "jpeg" | "webp"
+                    )
+                }
+            })
+            .collect();
+        items.sort();
+        if items.is_empty() {
+            return Err("No valid web wallpaper (index.html) or video files found in that folder.".into());
+        }
+
+        // Single-video folder with optional existing thumb.png / preview.gif: preserve folder title & previews!
+        let single_vid_dir = items.len() == 1
+            && items[0].is_file()
+            && matches!(
+                items[0].extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
+                "mp4" | "webm" | "mkv" | "mov" | "avi"
+            );
+        if single_vid_dir {
+            let mut entry = import_into_managed_library(
+                &items[0],
+                OptimizePreset::KeepOriginal,
+                0.0,
+                0.0,
+                |p, m| on_progress(p, m),
+            )?;
+            if let Some(dir_name) = source_path.file_name().and_then(|s| s.to_str()) {
+                let title = humanize_label(dir_name);
+                if !title.is_empty() && entry.name != title {
+                    entry.name = title;
+                    if let Some(pkg_dir) = Path::new(&entry.source).parent() {
+                        let _ = save_entry_manifest(pkg_dir, &entry);
+                    }
+                }
+            }
+            return Ok(vec![entry]);
+        }
+
+        let total = items.len();
+        let mut results = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let label = item
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("item")
+                .to_string();
+            let base = i as f32 / total as f32;
+            let span = 1.0 / total as f32;
+            if let Ok(entry) = import_into_managed_library(
+                item,
+                OptimizePreset::KeepOriginal,
+                0.0,
+                0.0,
+                |p, _| on_progress(base + p * span, &format!("Importing {}/{total}: {label}", i + 1)),
+            ) {
+                results.push(entry);
+            }
+        }
+        if results.is_empty() {
+            return Err("None of the files in that folder could be imported.".into());
+        }
+        on_progress(1.0, &format!("Imported {} wallpapers", results.len()));
+        return Ok(results);
     }
+
     let one = import_into_managed_library(
         source_path,
         preset,

@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio_loopback;
+
+use audio_loopback::AudioLoopbackBridge;
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2Environment, ICoreWebView2EnvironmentOptions, ICoreWebView2_3, ICoreWebView2_8,
@@ -12,7 +15,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
-    NewWindowRequestedEventHandler, TrySuspendCompletedHandler,
+    NewWindowRequestedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{w, Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -39,6 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_CTRL_CMD: u32 = WM_APP + 7;
+const WM_AUDIO_FRAME: u32 = WM_APP + 8;
 const TIMER_ZORDER: usize = 9;
 const TIMER_MOUSE: usize = 10;
 const TIMER_SUSPEND_DEFER: usize = 11;
@@ -76,6 +80,8 @@ struct LaunchArgs {
     width: i32,
     height: i32,
     fps: u32,
+    speed: f32,
+    audio_reactive: bool,
     dim: u8,
     volume: u8,
     mouse_input: bool,
@@ -89,6 +95,8 @@ enum ControlCmd {
     Pause,
     Resume,
     Fps(u32),
+    Speed(f32),
+    AudioReactive(bool),
     Resize(i32, i32),
     Move(i32, i32, i32, i32),
     Dim(u8),
@@ -121,6 +129,11 @@ struct HelperState {
     width: i32,
     height: i32,
     fps: u32,
+    speed: f32,
+    audio_reactive: bool,
+    wallpaper_wants_audio: bool,
+    audio_bridge: Option<AudioLoopbackBridge>,
+    latest_audio: Arc<Mutex<[f32; 128]>>,
     dim: u8,
     volume: u8,
     mouse_input: bool,
@@ -146,6 +159,8 @@ fn parse_args() -> Result<LaunchArgs, String> {
     let mut width = 1920i32;
     let mut height = 1080i32;
     let mut fps = 30u32;
+    let mut speed = 1.0f32;
+    let mut audio_reactive = true;
     let mut dim = 0u8;
     let mut mute = true;
     let mut volume_explicit: Option<u8> = None;
@@ -201,6 +216,16 @@ fn parse_args() -> Result<LaunchArgs, String> {
             "--fps" => {
                 if let Some(v) = it.next() {
                     fps = v.parse::<u32>().unwrap_or(30).clamp(10, 60);
+                }
+            }
+            "--speed" => {
+                if let Some(v) = it.next() {
+                    speed = v.parse::<f32>().unwrap_or(1.0).clamp(0.25, 8.0);
+                }
+            }
+            "--audio-reactive" => {
+                if let Some(v) = it.next() {
+                    audio_reactive = v != "0" && v.to_ascii_lowercase() != "false";
                 }
             }
             "--dim" => {
@@ -268,6 +293,8 @@ fn parse_args() -> Result<LaunchArgs, String> {
         width,
         height,
         fps,
+        speed,
+        audio_reactive,
         dim,
         volume: volume_explicit.unwrap_or(if mute { 0 } else { 100 }),
         mouse_input,
@@ -352,6 +379,11 @@ fn main() {
             width: args.width,
             height: args.height,
             fps: args.fps,
+            speed: args.speed,
+            audio_reactive: args.audio_reactive,
+            wallpaper_wants_audio: false,
+            audio_bridge: None,
+            latest_audio: Arc::new(Mutex::new([0.0f32; 128])),
             dim: args.dim,
             volume: args.volume,
             mouse_input: args.mouse_input,
@@ -393,6 +425,7 @@ fn main() {
 
     STATE.with(|s| {
         if let Some(mut st) = s.borrow_mut().take() {
+            st.audio_bridge = None;
             if let Some(ctrl) = st.controller.take() {
                 unsafe {
                     let _ = ctrl.Close();
@@ -431,6 +464,16 @@ fn parse_control_line(line: &str) -> Option<ControlCmd> {
         "FPS" => {
             let f = parts.next()?.parse::<u32>().ok()?.clamp(10, 60);
             Some(ControlCmd::Fps(f))
+        }
+        "SPEED" => {
+            let sp = parts.next()?.parse::<f32>().ok()?.clamp(0.25, 8.0);
+            Some(ControlCmd::Speed(sp))
+        }
+        "AUDIO_REACTIVE" => {
+            let v = parts.next()?;
+            Some(ControlCmd::AudioReactive(
+                v != "0" && v.to_ascii_lowercase() != "false",
+            ))
         }
         "RESIZE" => {
             let w = parts.next()?.parse::<i32>().ok()?.max(64);
@@ -736,6 +779,7 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
     let width = args.width;
     let height = args.height;
     let fps = args.fps;
+    let speed = args.speed;
     let dim = args.dim;
     let volume = args.volume;
     let attach_desktop = args.attach_desktop;
@@ -810,6 +854,7 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
                                                         st.dim,
                                                         st.volume,
                                                         st.fps,
+                                                        st.speed,
                                                         &st.css_filter,
                                                         &st.props_json,
                                                     );
@@ -826,6 +871,37 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
                                 &mut nav_token,
                             );
 
+                            let mut msg_token = EventRegistrationToken::default();
+                            let _ = wv.add_WebMessageReceived(
+                                &WebMessageReceivedEventHandler::create(Box::new(
+                                    |_, args_opt| {
+                                        if let Some(args) = args_opt {
+                                            let mut pw = windows::core::PWSTR::null();
+                                            if args.TryGetWebMessageAsString(&mut pw).is_ok()
+                                                && !pw.0.is_null()
+                                            {
+                                                let s = pw.to_string().unwrap_or_default();
+                                                windows::Win32::System::Com::CoTaskMemFree(Some(
+                                                    pw.0 as *const _,
+                                                ));
+                                                if s == "__ld_audio_needed:1" {
+                                                    STATE.with(|st_cell| {
+                                                        if let Some(st) =
+                                                            st_cell.borrow_mut().as_mut()
+                                                        {
+                                                            st.wallpaper_wants_audio = true;
+                                                            sync_audio_bridge(st);
+                                                        }
+                                                    });
+                                                }
+                                            }
+                                        }
+                                        Ok(())
+                                    },
+                                )),
+                                &mut msg_token,
+                            );
+
                             if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
                                 let _ = wv8.SetIsMuted(volume == 0);
                             }
@@ -834,6 +910,7 @@ fn init_webview2(host_hwnd: HWND, args: &LaunchArgs) -> Result<(), String> {
                                 dim,
                                 volume,
                                 fps,
+                                speed,
                                 attach_desktop,
                                 &css_filter,
                                 &props_json,
@@ -899,19 +976,63 @@ fn sanitize_json_literal(json: &str) -> &str {
     }
 }
 
+fn sync_audio_bridge(st: &mut HelperState) {
+    let want = st.audio_reactive && st.wallpaper_wants_audio && !st.suspended;
+    if want && st.audio_bridge.is_none() {
+        st.audio_bridge = AudioLoopbackBridge::start(
+            st.host_hwnd,
+            st.latest_audio.clone(),
+            WM_AUDIO_FRAME,
+        );
+    } else if !want && st.audio_bridge.is_some() {
+        st.audio_bridge = None;
+    }
+}
+
+fn dispatch_audio_frame() {
+    STATE.with(|s| {
+        let borrow = s.borrow();
+        let Some(st) = borrow.as_ref() else { return };
+        if st.suspended || !st.audio_reactive || !st.wallpaper_wants_audio {
+            return;
+        }
+        let Some(wv) = &st.webview else { return };
+        let bands = match st.latest_audio.lock() {
+            Ok(g) => *g,
+            Err(_) => return,
+        };
+        let mut js = String::with_capacity(960);
+        js.push_str("window.__ldDispatchAudio && window.__ldDispatchAudio([");
+        for (i, v) in bands.iter().enumerate() {
+            if i > 0 {
+                js.push(',');
+            }
+            use std::fmt::Write;
+            let _ = write!(&mut js, "{:.3}", v.clamp(0.0, 1.0));
+        }
+        js.push_str("]);");
+        unsafe {
+            let _ = wv.ExecuteScript(&HSTRING::from(js), None);
+        }
+    });
+}
+
 fn build_push_state_js(
     dim_percent: u8,
     volume_percent: u8,
     target_fps: u32,
+    speed: f32,
     css_filter: &str,
     props_json: &str,
 ) -> String {
     let alpha = (dim_percent.min(80) as f32) / 100.0;
     let vol = (volume_percent.min(100) as f32) / 100.0;
+    let spd = speed.clamp(0.25, 8.0);
     let esc_filter = css_filter.replace('\\', "\\\\").replace('\'', "\\'");
     let safe_props = sanitize_json_literal(props_json);
     format!(
         "window.__ldSetFps && window.__ldSetFps({target_fps});\
+         window.__ldSetSpeed && window.__ldSetSpeed({spd:.2});\
          window.__ldSetVolume && window.__ldSetVolume({vol:.3});\
          window.__studioSetDim && window.__studioSetDim({alpha:.3});\
          window.__studioSetFilter && window.__studioSetFilter('{esc_filter}');\
@@ -923,12 +1044,14 @@ fn overlay_and_lively_bridge_js(
     dim_percent: u8,
     volume_percent: u8,
     target_fps: u32,
+    speed: f32,
     desktop_mode: bool,
     css_filter: &str,
     props_json: &str,
 ) -> String {
     let alpha = (dim_percent.min(80) as f32) / 100.0;
     let vol = (volume_percent.min(100) as f32) / 100.0;
+    let spd = speed.clamp(0.25, 8.0);
     let esc_filter = css_filter.replace('\\', "\\\\").replace('\'', "\\'");
     let safe_props = sanitize_json_literal(props_json);
     let desktop_flag = if desktop_mode { "true" } else { "false" };
@@ -936,6 +1059,7 @@ fn overlay_and_lively_bridge_js(
         r#"(function(){{
   var pendingProps = {safe_props};
   var targetFps = {target_fps};
+  var timeScale = {spd:.2};
   var masterVol = {vol:.3};
   var isPaused = false;
   var desktopMode = {desktop_flag};
@@ -945,6 +1069,9 @@ fn overlay_and_lively_bridge_js(
       if(!el) return;
       el.volume = Math.max(0, Math.min(1, masterVol));
       el.muted = masterVol <= 0.001;
+      if(el.tagName === 'VIDEO'){{
+        el.playbackRate = Math.max(0.25, Math.min(8.0, timeScale));
+      }}
     }}catch(_e){{}}
   }}
   function applyAllVolume(){{
@@ -1022,7 +1149,36 @@ fn overlay_and_lively_bridge_js(
     }}catch(_e){{}}
   }}
 
-  // 2. Precision requestAnimationFrame FPS Governor + In-Place Frame Freeze (0% GPU when paused,
+  // 2. Time-Scale Shim (0.25x..8.0x) on performance.now & rAF timestamps — leaves Date() untouched for clocks!
+  var nativePerfNow = performance.now.bind(performance);
+  var scaledPerfAccum = nativePerfNow();
+  var lastRealPerf = scaledPerfAccum;
+  var scaledRafAccum = 0;
+  var lastRealRaf = null;
+  try{{
+    performance.now = function(){{
+      var r = nativePerfNow();
+      scaledPerfAccum += (r - lastRealPerf) * timeScale;
+      lastRealPerf = r;
+      return scaledPerfAccum;
+    }};
+  }}catch(_e){{}}
+
+  window.__ldSetSpeed = function(s){{
+    var n = Number(s);
+    if(!Number.isFinite(n)) return;
+    // Flush accumulated real time at old speed before switching!
+    var r = nativePerfNow();
+    scaledPerfAccum += (r - lastRealPerf) * timeScale;
+    lastRealPerf = r;
+    timeScale = Math.max(0.25, Math.min(8.0, n));
+    try{{
+      var vids = document.querySelectorAll('video');
+      for(var i = 0; i < vids.length; i++){{ vids[i].playbackRate = timeScale; }}
+    }}catch(_e){{}}
+  }};
+
+  // 3. Precision requestAnimationFrame FPS Governor + In-Place Frame Freeze (0% GPU when paused,
   //    and caps 120Hz/144Hz monitors to targetFps e.g. 30 FPS — cutting WebGL GPU by 4x!)
   var nativeRAF = window.requestAnimationFrame.bind(window);
   var nativeCAF = window.cancelAnimationFrame.bind(window);
@@ -1038,11 +1194,13 @@ fn overlay_and_lively_bridge_js(
     rafQueue = [];
     if(batch.length === 0) return;
     nativeRAF(function(ts){{
-      lastFrameMs = performance.now();
+      lastFrameMs = nativePerfNow();
+      if(lastRealRaf === null){{ lastRealRaf = ts; scaledRafAccum = ts; }}
+      else {{ scaledRafAccum += (ts - lastRealRaf) * timeScale; lastRealRaf = ts; }}
       for(var i = 0; i < batch.length; i++){{
         var item = batch[i];
         if(!item.cancelled){{
-          try{{ item.cb(ts); }}catch(_e){{}}
+          try{{ item.cb(scaledRafAccum); }}catch(_e){{}}
         }}
       }}
     }});
@@ -1056,7 +1214,7 @@ fn overlay_and_lively_bridge_js(
       return;
     }}
     var budget = Math.max(8, Math.floor(1000 / targetFps));
-    var now = performance.now();
+    var now = nativePerfNow();
     var wait = Math.max(0, budget - (now - lastFrameMs));
     if(wait <= 1){{
       rafTimer = 1;
@@ -1109,9 +1267,38 @@ fn overlay_and_lively_bridge_js(
     st.textContent = '#gear,#hint,.yf-fab,.yf-gear,.yf-panel,.bk-gear,.bk-panel,.bk-hint,.dg,.dg.ac,#info.info-modal,#cover-info,#container-controls,#container-stats,.mobile,.instruction,.footer,#panel:not(.open),#settings-btn,#settings-toggle,.settings-btn,.settings-toggle,.settings-fab,[id*="settings-fab"],[class*="settings-fab"],[data-ld-hide-desktop]{{display:none!important;visibility:hidden!important;pointer-events:none!important;opacity:0!important;}} *::-webkit-scrollbar{{display:none!important;width:0!important;height:0!important;}} html,body{{overflow:hidden!important;margin:0!important;}} html.__ld_paused *,html.__ld_paused *::before,html.__ld_paused *::after{{animation-play-state:paused!important;transition:none!important;}}';
     (document.head || document.documentElement).appendChild(st);
   }}
-  if(typeof window.wallpaperRegisterAudioListener !== 'function'){{
-    window.wallpaperRegisterAudioListener = function(_cb){{}};
+  // 4. Real 64-band stereo WASAPI Loopback audio listener bridge (zero-cost unless registered!)
+  window.__ldAudioCbs = window.__ldAudioCbs || [];
+  var __ldAudioNotified = false;
+  function notifyAudioNeeded(){{
+    if(__ldAudioNotified) return;
+    __ldAudioNotified = true;
+    try{{
+      if(window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function'){{
+        window.chrome.webview.postMessage('__ld_audio_needed:1');
+      }}
+    }}catch(_e){{}}
   }}
+  function probeLivelyAudioListener(){{
+    if(typeof window.livelyAudioListener === 'function' || window.__ldAudioCbs.length > 0){{
+      notifyAudioNeeded();
+    }}
+  }}
+  window.wallpaperRegisterAudioListener = function(cb){{
+    if(typeof cb === 'function'){{
+      window.__ldAudioCbs.push(cb);
+      notifyAudioNeeded();
+    }}
+  }};
+  window.__ldDispatchAudio = function(arr){{
+    if(isPaused || !arr) return;
+    if(typeof window.livelyAudioListener === 'function'){{
+      try{{ window.livelyAudioListener(arr); }}catch(_e){{}}
+    }}
+    for(var i = 0; i < window.__ldAudioCbs.length; i++){{
+      try{{ window.__ldAudioCbs[i](arr); }}catch(_e){{}}
+    }}
+  }};
   function hexToWeRgb(v){{
     if(typeof v === 'string' && /^#[0-9a-fA-F]{{6}}$/.test(v)){{
       var r = (parseInt(v.slice(1,3),16)/255).toFixed(4);
@@ -1200,7 +1387,10 @@ fn overlay_and_lively_bridge_js(
     applyFilter('{esc_filter}');
     applyAllVolume();
     dispatchPropsNow();
+    probeLivelyAudioListener();
     setTimeout(applyAllVolume, 300);
+    setTimeout(probeLivelyAudioListener, 500);
+    setTimeout(probeLivelyAudioListener, 1500);
     setTimeout(dispatchPropsNow, 150);
     setTimeout(dispatchPropsNow, 480);
     setTimeout(dispatchPropsNow, 1100);
@@ -1314,6 +1504,7 @@ fn handle_control_queue() {
                     if let Some(st) = s.borrow_mut().as_mut() {
                         if !st.suspended {
                             st.suspended = true;
+                            sync_audio_bridge(st);
                             unsafe {
                                 let _ = KillTimer(st.host_hwnd, TIMER_MOUSE);
                                 if let Some(wv) = &st.webview {
@@ -1333,6 +1524,7 @@ fn handle_control_queue() {
                     if let Some(st) = s.borrow_mut().as_mut() {
                         if st.suspended {
                             st.suspended = false;
+                            sync_audio_bridge(st);
                             unsafe {
                                 let _ = KillTimer(st.host_hwnd, TIMER_SUSPEND_DEFER);
                                 if let Some(wv) = &st.webview {
@@ -1375,6 +1567,28 @@ fn handle_control_queue() {
                                 let _ = wv.ExecuteScript(&HSTRING::from(js), None);
                             }
                         }
+                    }
+                });
+            }
+            ControlCmd::Speed(sp) => {
+                STATE.with(|s| {
+                    if let Some(st) = s.borrow_mut().as_mut() {
+                        st.speed = sp.clamp(0.25, 8.0);
+                        let val = st.speed;
+                        if let Some(wv) = &st.webview {
+                            let js = format!("window.__ldSetSpeed && window.__ldSetSpeed({val:.2});");
+                            unsafe {
+                                let _ = wv.ExecuteScript(&HSTRING::from(js), None);
+                            }
+                        }
+                    }
+                });
+            }
+            ControlCmd::AudioReactive(on) => {
+                STATE.with(|s| {
+                    if let Some(st) = s.borrow_mut().as_mut() {
+                        st.audio_reactive = on;
+                        sync_audio_bridge(st);
                     }
                 });
             }
@@ -1561,6 +1775,10 @@ unsafe extern "system" fn host_wnd_proc(
         WM_ERASEBKGND => LRESULT(1),
         WM_CTRL_CMD => {
             handle_control_queue();
+            LRESULT(0)
+        }
+        WM_AUDIO_FRAME => {
+            dispatch_audio_frame();
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_MOUSE => {

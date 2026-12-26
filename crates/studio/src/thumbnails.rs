@@ -148,7 +148,6 @@ pub fn render_wallpaper_rgba(wp: &WallpaperEntry, width: u32, height: u32) -> Ve
                     "thumbnail.jpg",
                     "thumbnail.png",
                     "thumb.png",
-                    "assets/thumb.png",
                 ] {
                     candidates.push(c.to_string());
                 }
@@ -1485,7 +1484,6 @@ fn find_best_web_poster_rgba(
         "lively_t.jpg",
         "lively_t.png",
         "thumb.png",
-        "assets/thumb.png",
         "assets/reflection.png",
         "images/screenshot.jpg",
         "social.jpg",
@@ -1617,7 +1615,7 @@ fn extract_shell_thumbnail_cover(path: &str, target_w: u32, target_h: u32) -> Op
     }
 }
 
-fn decode_wic_file_cover(path: &str, target_w: u32, target_h: u32) -> Option<Vec<u8>> {
+pub fn decode_wic_file_cover(path: &str, target_w: u32, target_h: u32) -> Option<Vec<u8>> {
     if !Path::new(path).exists() {
         return None;
     }
@@ -2319,7 +2317,7 @@ mod tests {
             serde_json::json!({
                 "AppVersion": "0.3.0",
                 "Title": "Yor Forger Broken Mirror",
-                "Thumbnail": "assets/thumb.png",
+                "Thumbnail": "thumb.png",
                 "Preview": "preview.gif",
                 "FileName": "index.html",
                 "Type": 1,

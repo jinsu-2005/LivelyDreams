@@ -511,6 +511,97 @@ pub struct AppPauseRule {
     pub fullscreen_only: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaylistSource {
+    Favorites,
+    All,
+    Video,
+    Web,
+}
+
+impl Default for PlaylistSource {
+    fn default() -> Self {
+        Self::Favorites
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaylistConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub source: PlaylistSource,
+    #[serde(default = "default_30")]
+    pub interval_minutes: u32,
+    #[serde(default)]
+    pub shuffle: bool,
+    #[serde(default = "default_true")]
+    pub pause_when_occluded: bool,
+}
+
+impl Default for PlaylistConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            source: PlaylistSource::Favorites,
+            interval_minutes: 30,
+            shuffle: false,
+            pause_when_occluded: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_day_hour")]
+    pub day_start_hour: u8,
+    #[serde(default = "default_night_hour")]
+    pub night_start_hour: u8,
+    #[serde(default)]
+    pub day_wallpaper_id: String,
+    #[serde(default)]
+    pub night_wallpaper_id: String,
+    #[serde(default)]
+    pub switch_app_theme: bool,
+    #[serde(default = "default_day_theme")]
+    pub day_theme_id: String,
+    #[serde(default = "default_night_theme")]
+    pub night_theme_id: String,
+}
+
+fn default_day_hour() -> u8 {
+    7
+}
+
+fn default_night_hour() -> u8 {
+    19
+}
+
+fn default_day_theme() -> String {
+    "clean-light".into()
+}
+
+fn default_night_theme() -> String {
+    "true-dark".into()
+}
+
+impl Default for ScheduleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            day_start_hour: 7,
+            night_start_hour: 19,
+            day_wallpaper_id: String::new(),
+            night_wallpaper_id: String::new(),
+            switch_app_theme: false,
+            day_theme_id: "clean-light".into(),
+            night_theme_id: "true-dark".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuspensionConfig {
     pub occlusion: OcclusionPolicy,
@@ -534,6 +625,8 @@ pub struct SuspensionConfig {
     pub web_disk_cache: bool,
     #[serde(default)]
     pub global_volume: u8,
+    #[serde(default = "default_true")]
+    pub audio_reactive_input: bool,
     pub pause_on_session_lock: bool,
     pub backend: GraphicsBackend,
     pub per_app_rules: Vec<AppPauseRule>,
@@ -562,6 +655,7 @@ impl Default for SuspensionConfig {
             web_mouse_input: WebInputMode::MouseMove,
             web_disk_cache: false,
             global_volume: 0,
+            audio_reactive_input: true,
             pause_on_session_lock: true,
             backend: GraphicsBackend::D3d11Auto,
             per_app_rules: vec![
@@ -636,6 +730,8 @@ pub struct AppConfig {
     pub exit_studio_to_zero_mb: bool,
     #[serde(default = "default_true")]
     pub show_tray_icon: bool,
+    #[serde(default = "default_true")]
+    pub show_resource_stats: bool,
     pub monitor_mode: MonitorTopologyMode,
     pub active_layout_id: String,
     #[serde(default = "library::discover_default_folders")]
@@ -650,6 +746,10 @@ pub struct AppConfig {
     pub layouts: Vec<LayoutScene>,
     pub suspension: SuspensionConfig,
     pub updater: UpdaterConfig,
+    #[serde(default)]
+    pub playlist: PlaylistConfig,
+    #[serde(default)]
+    pub schedule: ScheduleConfig,
     /// Optional user-chosen directory for the Managed Library (default: `<InstallDir>\Library`).
     #[serde(default)]
     pub custom_library_dir: Option<String>,
@@ -675,6 +775,7 @@ impl Default for AppConfig {
             start_engine_with_windows: true,
             exit_studio_to_zero_mb: true,
             show_tray_icon: true,
+            show_resource_stats: true,
             monitor_mode: MonitorTopologyMode::Independent,
             active_layout_id: "obsidian-focus".into(),
             wallpaper_folders,
@@ -699,6 +800,8 @@ impl Default for AppConfig {
             layouts: default_layouts(),
             suspension: SuspensionConfig::default(),
             updater: UpdaterConfig::default(),
+            playlist: PlaylistConfig::default(),
+            schedule: ScheduleConfig::default(),
             custom_library_dir: None,
         }
     }
@@ -1205,13 +1308,16 @@ impl AppConfig {
                 cfg.sync_profile_from_fps();
 
                 merge_scanned_wallpapers(&mut cfg.wallpapers, &cfg.wallpaper_folders);
+                cfg.prune_wallpaper_settings();
                 for w in &cfg.wallpapers {
                     if !cfg.wallpaper_settings.contains_key(&w.id) {
                         let loaded = library::package_dir_for_source(&w.source)
                             .and_then(|d| library::load_wallpaper_settings_at_dir(&d))
                             .or_else(|| library::load_wallpaper_settings_file(&w.id));
                         if let Some(s) = loaded {
-                            cfg.wallpaper_settings.insert(w.id.clone(), s);
+                            if s != WallpaperCustomSettings::default() || !s.lively_overrides.is_empty() {
+                                cfg.wallpaper_settings.insert(w.id.clone(), s);
+                            }
                         }
                     }
                 }
@@ -1259,8 +1365,19 @@ impl AppConfig {
         self.sync_profile_from_fps();
     }
 
+    /// Prunes orphaned or default-only entries from `wallpaper_settings` so `config.toml` stays tiny.
+    pub fn prune_wallpaper_settings(&mut self) {
+        let valid_ids: HashSet<String> = self.wallpapers.iter().map(|w| w.id.clone()).collect();
+        let def = WallpaperCustomSettings::default();
+        self.wallpaper_settings.retain(|k, v| {
+            valid_ids.contains(k) && (v != &def || !v.lively_overrides.is_empty())
+        });
+    }
+
     pub fn rescan_library(&mut self) -> usize {
+        set_active_library_dir_override(self.custom_library_dir.as_deref());
         merge_scanned_wallpapers(&mut self.wallpapers, &self.wallpaper_folders);
+        self.prune_wallpaper_settings();
         let _ = self.save();
         self.wallpapers.len()
     }
@@ -1270,7 +1387,9 @@ impl AppConfig {
         let dir = app_data_dir();
         fs::create_dir_all(&dir)?;
         fs::create_dir_all(library_dir())?;
-        let data = toml::to_string_pretty(self)
+        let mut slim = self.clone();
+        slim.prune_wallpaper_settings();
+        let data = toml::to_string_pretty(&slim)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         fs::write(config_path(), data)
     }
@@ -1385,5 +1504,40 @@ mod tests {
             VideoResolutionCap::MatchDisplay1080p
         );
         assert_eq!(cfg.suspension.fullscreen_pause, PauseAction::Pause);
+        assert_eq!(cfg.suspension.focused_app_pause, PauseAction::PauseMaximized);
+    }
+
+    #[test]
+    fn prunes_default_and_orphaned_wallpaper_settings() {
+        let mut cfg = AppConfig::default();
+        cfg.wallpapers.push(WallpaperEntry {
+            id: "vid-test".into(),
+            name: "Test".into(),
+            kind: WallpaperKind::Video,
+            source: "test.mp4".into(),
+            codec_label: "MP4".into(),
+            resolution: "1080p".into(),
+            default_fps: 30,
+            est_ram_mb: 20.0,
+            favorite: false,
+            accent_hex: "#38BDF8".into(),
+            entry_file: None,
+            thumb_file: None,
+            preview_file: None,
+            managed: true,
+            is_interactive: false,
+        });
+        cfg.wallpaper_settings
+            .insert("orphan".into(), WallpaperCustomSettings::default());
+        cfg.wallpaper_settings
+            .insert("vid-test".into(), WallpaperCustomSettings::default());
+        cfg.prune_wallpaper_settings();
+        assert!(cfg.wallpaper_settings.is_empty());
+
+        let mut custom = WallpaperCustomSettings::default();
+        custom.speed = 4.0;
+        cfg.wallpaper_settings.insert("vid-test".into(), custom);
+        cfg.prune_wallpaper_settings();
+        assert_eq!(cfg.wallpaper_settings.len(), 1);
     }
 }

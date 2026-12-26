@@ -31,6 +31,7 @@ pub enum EngineCommand {
     DeleteWallpaper(String),
     ImportWallpaper(WallpaperEntry),
     ApplyLayout(String),
+    NextPlaylistWallpaper,
     RescanLibrary,
     TrimMemory,
     Shutdown,

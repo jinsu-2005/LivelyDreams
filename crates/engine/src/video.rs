@@ -239,7 +239,7 @@ impl VideoWallpaperPlayer {
                 _dxgi_mgr: dxgi_mgr,
                 path: path.to_path_buf(),
                 paused: false,
-                speed: speed.clamp(0.25, 2.5),
+                speed: speed.clamp(0.25, 8.0),
                 active_width,
                 active_height,
                 scaled_width: active_width,
@@ -324,7 +324,7 @@ impl VideoWallpaperPlayer {
     }
 
     pub fn set_speed(&mut self, speed: f32) {
-        self.speed = speed.clamp(0.25, 2.5);
+        self.speed = speed.clamp(0.25, 8.0);
         self.src_frame_accum = 0.0;
         self.accum_sec = 0.0;
     }
@@ -369,7 +369,7 @@ impl VideoWallpaperPlayer {
         let dt = now.duration_since(self.last_frame_time).as_secs_f32().min(0.25);
         self.last_frame_time = now;
 
-        let effective_src_fps = (self.source_fps * self.speed).clamp(1.0, 180.0);
+        let effective_src_fps = (self.source_fps * self.speed).clamp(1.0, 480.0);
         let present_fps = effective_src_fps.min(max_fps.max(1) as f32).clamp(1.0, 60.0);
         let frame_interval = 1.0 / present_fps;
 
@@ -380,7 +380,7 @@ impl VideoWallpaperPlayer {
             if self.accum_sec < frame_interval || self.src_frame_accum < 1.0 {
                 return VideoStepResult::Skipped;
             }
-            frames_to_advance = (self.src_frame_accum.floor() as u32).clamp(1, 4);
+            frames_to_advance = (self.src_frame_accum.floor() as u32).clamp(1, 12);
             self.src_frame_accum = (self.src_frame_accum - frames_to_advance as f32).clamp(0.0, 2.0);
             self.accum_sec = (self.accum_sec - frame_interval).clamp(0.0, frame_interval * 0.5);
         }

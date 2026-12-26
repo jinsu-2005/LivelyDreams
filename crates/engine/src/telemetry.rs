@@ -179,6 +179,7 @@ impl Drop for PdhGpuMonitor {
 }
 
 pub struct TelemetryCollector {
+    pub enabled: bool,
     last_sample: Instant,
     last_proc_cpu_100ns: u64,
     last_sys_idle: u64,
@@ -207,6 +208,7 @@ impl TelemetryCollector {
         let now = Instant::now();
         let (nin, nout) = read_total_net_bytes();
         let mut this = Self {
+            enabled: true,
             last_sample: now,
             last_proc_cpu_100ns: 0,
             last_sys_idle: 0,
@@ -235,8 +237,31 @@ impl TelemetryCollector {
         this
     }
 
+    pub fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled == enabled {
+            return;
+        }
+        self.enabled = enabled;
+        if !enabled {
+            // Immediately release PDH query handle & cached ring buffers to reduce engine RAM & wakeups!
+            self.gpu_monitor = None;
+            self.ram_history.clear();
+            self.cpu_history.clear();
+            self.gpu_history.clear();
+            self.sys_cpu_history.clear();
+            self.cached_proc_cpu = 0.0;
+            self.cached_sys_cpu = 0;
+            self.cached_net_down_kbps = 0.0;
+            self.cached_net_up_kbps = 0.0;
+        } else if self.gpu_monitor.is_none() {
+            self.gpu_monitor = PdhGpuMonitor::new();
+        }
+    }
+
     pub fn record_wakeup(&mut self) {
-        self.wakeup_counter = self.wakeup_counter.saturating_add(1);
+        if self.enabled {
+            self.wakeup_counter = self.wakeup_counter.saturating_add(1);
+        }
     }
 
     pub fn sample_gpu(&mut self, extra_pids: &[u32]) -> (f32, u8) {
@@ -374,16 +399,26 @@ impl TelemetryCollector {
         desktop_host_mode: String,
         active_backend: String,
         extra_gpu_pids: &[u32],
-        extra_ram_mb: f32,
+        _extra_ram_mb: f32,
         monitors: Vec<MonitorSnapshot>,
         components: Vec<ComponentUsage>,
     ) -> TelemetrySnapshot {
+        if !self.enabled {
+            return TelemetrySnapshot {
+                running: true,
+                paused,
+                suspended_reason,
+                desktop_host_mode,
+                active_backend,
+                monitors,
+                ..Default::default()
+            };
+        }
         let (proc_cpu, sys_cpu) = self.refresh_cpu_counters();
-        let (engine_private_ws_mb, engine_ws_mb, engine_committed_mb) = self.read_process_memory_mb();
-        let private_ws_mb = engine_private_ws_mb + extra_ram_mb.max(0.0);
-        let ws_mb = engine_ws_mb + extra_ram_mb.max(0.0);
-        let committed_mb = engine_committed_mb + extra_ram_mb.max(0.0);
-        let (proc_gpu, sys_gpu) = self.sample_gpu(extra_gpu_pids);
+        // Report strictly LivelyDreamsEngine.exe native OS memory — never fold in WebView2/Chromium RAM!
+        let (private_ws_mb, ws_mb, committed_mb) = self.read_process_memory_mb();
+        let (raw_proc_gpu, sys_gpu) = self.sample_gpu(extra_gpu_pids);
+        let proc_gpu = if paused { 0.0 } else { raw_proc_gpu };
         let (net_down_kbps, net_up_kbps) = self.sample_network_kbps();
         let (disk_free_gb, disk_total_gb) = read_system_disk_gb();
         let (battery_percent, on_ac_power) = read_battery_status();

@@ -37,6 +37,8 @@ pub struct WebHelperManager {
     pub last_mouse: bool,
     pub last_disk_cache: bool,
     pub last_fps: u32,
+    pub last_speed: f32,
+    pub last_audio_reactive: bool,
     pub last_rect: (i32, i32, i32, i32),
     pub last_filter: String,
     pub last_props_json: String,
@@ -57,6 +59,8 @@ impl WebHelperManager {
             last_mouse: true,
             last_disk_cache: false,
             last_fps: 30,
+            last_speed: 1.0,
+            last_audio_reactive: true,
             last_rect: (0, 0, 0, 0),
             last_filter: String::new(),
             last_props_json: "{}".into(),
@@ -103,10 +107,13 @@ impl WebHelperManager {
         mouse_input: bool,
         disk_cache: bool,
         target_fps: u32,
+        speed: f32,
+        audio_reactive: bool,
         css_filter: &str,
         props_json: &str,
     ) -> Result<(), String> {
         let fps = target_fps.clamp(10, 60);
+        let spd = speed.clamp(0.25, 8.0);
         let rect_tuple = (x, y, width.max(64), height.max(64));
         let same_wp = self.is_running()
             && self.active_id == id
@@ -122,6 +129,12 @@ impl WebHelperManager {
             }
             if self.last_fps != fps {
                 self.set_fps(fps);
+            }
+            if (self.last_speed - spd).abs() > 0.01 {
+                self.set_speed(spd);
+            }
+            if self.last_audio_reactive != audio_reactive {
+                self.set_audio_reactive(audio_reactive);
             }
             if self.last_dim != dim {
                 self.set_dim(dim);
@@ -169,6 +182,10 @@ impl WebHelperManager {
             .arg(rect_tuple.3.to_string())
             .arg("--fps")
             .arg(fps.to_string())
+            .arg("--speed")
+            .arg(format!("{spd:.2}"))
+            .arg("--audio-reactive")
+            .arg(if audio_reactive { "1" } else { "0" })
             .arg("--dim")
             .arg(dim.min(80).to_string())
             .arg("--mute")
@@ -223,6 +240,8 @@ impl WebHelperManager {
         self.last_mouse = mouse_input;
         self.last_disk_cache = disk_cache;
         self.last_fps = fps;
+        self.last_speed = spd;
+        self.last_audio_reactive = audio_reactive;
         self.last_rect = rect_tuple;
         self.last_filter = css_filter.into();
         self.last_props_json = props_json.into();
@@ -247,6 +266,21 @@ impl WebHelperManager {
         if self.is_running() {
             self.last_fps = fps.clamp(10, 60);
             self.send_line(&format!("FPS {}", self.last_fps));
+        }
+    }
+
+    pub fn set_speed(&mut self, speed: f32) {
+        if self.is_running() {
+            let s = speed.clamp(0.25, 8.0);
+            self.last_speed = s;
+            self.send_line(&format!("SPEED {s:.2}"));
+        }
+    }
+
+    pub fn set_audio_reactive(&mut self, on: bool) {
+        if self.is_running() {
+            self.last_audio_reactive = on;
+            self.send_line(&format!("AUDIO_REACTIVE {}", if on { 1 } else { 0 }));
         }
     }
 
@@ -330,6 +364,7 @@ impl WebHelperManager {
     }
 
     /// Collects all PIDs belonging to the WebView2 helper process tree (for PDH GPU & RAM attribution).
+    #[allow(dead_code)]
     pub fn get_tree_pids(&mut self) -> Vec<u32> {
         let Some(root_pid) = self.child.as_ref().map(|c| c.id()) else {
             return Vec::new();
@@ -342,6 +377,7 @@ impl WebHelperManager {
 
     /// Measures total Private Working Set MB across `LivelyDreamsWebHelper.exe` and all its
     /// WebView2 child processes (renderer, GPU, utility). Returns 0.0 when inactive.
+    #[allow(dead_code)]
     pub fn measure_tree_ram_mb(&mut self) -> f32 {
         let pids = self.get_tree_pids();
         if pids.is_empty() {
@@ -375,6 +411,7 @@ impl WebHelperManager {
     }
 }
 
+#[allow(dead_code)]
 pub fn collect_pid_tree(root_pid: u32) -> Vec<u32> {
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {

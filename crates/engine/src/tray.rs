@@ -59,6 +59,7 @@ pub const IDM_CLEAR_WALLPAPER: u32 = 1003;
 pub const IDM_FPS_15: u32 = 1004;
 pub const IDM_FPS_30: u32 = 1005;
 pub const IDM_FPS_60: u32 = 1006;
+pub const IDM_NEXT_WALLPAPER: u32 = 1007;
 pub const IDM_EXIT: u32 = 1008;
 
 #[derive(Clone)]
@@ -67,6 +68,8 @@ pub struct TrayMenuContext {
     pub has_live_wp: bool,
     pub active_wp_name: String,
     pub fps_limit: u32,
+    pub show_resource_stats: bool,
+    pub playlist_enabled: bool,
     pub ram_mb: f32,
     pub cpu_pct: f32,
     pub gpu_pct: f32,
@@ -367,6 +370,16 @@ fn show_fluent_popup(owner_hwnd: HWND, ctx: TrayMenuContext) {
             checked: false,
             danger: false,
         });
+        if ctx.playlist_enabled {
+            raw_rows.push(RowKind::Item {
+                cmd: IDM_NEXT_WALLPAPER,
+                label: "Next Wallpaper".into(),
+                hint: "Playlist".into(),
+                icon: 2,
+                checked: false,
+                danger: false,
+            });
+        }
         if ctx.has_live_wp {
             raw_rows.push(RowKind::Item {
                 cmd: IDM_CLEAR_WALLPAPER,
@@ -413,7 +426,8 @@ fn show_fluent_popup(owner_hwnd: HWND, ctx: TrayMenuContext) {
             danger: true,
         });
 
-        let header_h = 68.0f32;
+        let header_h = if ctx.show_resource_stats { 68.0f32 } else { 46.0f32 };
+        let show_stats_timer = ctx.show_resource_stats;
         let mut y = header_h + 6.0;
         let mut rows = Vec::with_capacity(raw_rows.len());
         for r in raw_rows {
@@ -554,7 +568,9 @@ fn show_fluent_popup(owner_hwnd: HWND, ctx: TrayMenuContext) {
         );
         let _ = ShowWindow(popup_hwnd, SW_SHOW);
         let _ = SetForegroundWindow(popup_hwnd);
-        let _ = SetTimer(popup_hwnd, TIMER_TRAY_LIVE, 1000, None);
+        if show_stats_timer {
+            let _ = SetTimer(popup_hwnd, TIMER_TRAY_LIVE, 1000, None);
+        }
         let _ = InvalidateRect(popup_hwnd, None, false);
     }
 }
@@ -794,13 +810,14 @@ fn paint_fluent_popup(hwnd: HWND) {
                 )
                 .unwrap();
 
-            // Header Telemetry Card
+            // Header Telemetry Card (compact status-only header when Resource Stats are hidden)
+            let hdr_bottom = if st.ctx.show_resource_stats { 64.0 } else { 44.0 };
             let hdr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 8.0,
                     top: 8.0,
                     right: wf - 8.0,
-                    bottom: 64.0,
+                    bottom: hdr_bottom,
                 },
                 radiusX: 8.0,
                 radiusY: 8.0,
@@ -809,9 +826,10 @@ fn paint_fluent_popup(hwnd: HWND) {
             rt.DrawRoundedRectangle(&hdr, &br_border, 1.0, None);
 
             // Live status dot + title
+            let title_cy = if st.ctx.show_resource_stats { 24.0 } else { 26.0 };
             rt.FillEllipse(
                 &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: 22.0, y: 24.0 },
+                    point: D2D_POINT_2F { x: 22.0, y: title_cy },
                     radiusX: 3.8,
                     radiusY: 3.8,
                 },
@@ -822,13 +840,16 @@ fn paint_fluent_popup(hwnd: HWND) {
             } else {
                 st.ctx.active_wp_name.clone()
             };
-            draw_txt(rt, &title, &st.fmt_title, &br_txt, 32.0, 14.0, wf - 16.0, 34.0);
+            let title_top = if st.ctx.show_resource_stats { 14.0 } else { 15.0 };
+            draw_txt(rt, &title, &st.fmt_title, &br_txt, 32.0, title_top, wf - 16.0, title_top + 22.0);
 
-            let stats = format!(
-                "{:.1} MB  ·  {:.1}% CPU  ·  {:.1}% GPU",
-                st.ctx.ram_mb, st.ctx.cpu_pct, st.ctx.gpu_pct
-            );
-            draw_txt(rt, &stats, &st.fmt_sub, &br_sub, 18.0, 36.0, wf - 16.0, 56.0);
+            if st.ctx.show_resource_stats {
+                let stats = format!(
+                    "{:.1} MB  ·  {:.1}% CPU  ·  {:.1}% GPU",
+                    st.ctx.ram_mb, st.ctx.cpu_pct, st.ctx.gpu_pct
+                );
+                draw_txt(rt, &stats, &st.fmt_sub, &br_sub, 18.0, 36.0, wf - 16.0, 56.0);
+            }
 
             // Menu Rows
             for (idx, (kind, y0, y1)) in st.rows.iter().enumerate() {

@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use studio_core::themes::{install_theme_def, ThemeDefinition};
 use studio_core::{
     discover_cache_dir, WallpaperEntry, GALLERY_CATALOG_URL, GALLERY_THEMES_URL,
@@ -480,6 +480,64 @@ fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
         return Err("Empty URL host".into());
     }
     Ok((host, port, path))
+}
+
+/// Downloads & caches a Discover thumbnail image into `<AppData>/Cache/Discover/thumbs/`.
+pub fn fetch_thumb_cached(id: &str, url: &str) -> Option<PathBuf> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || !trimmed.starts_with("https://") {
+        return None;
+    }
+    let dir = discover_cache_dir().join("thumbs");
+    let _ = fs::create_dir_all(&dir);
+    let safe_id: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let ext = if trimmed.to_ascii_lowercase().ends_with(".jpg")
+        || trimmed.to_ascii_lowercase().ends_with(".jpeg")
+    {
+        "jpg"
+    } else if trimmed.to_ascii_lowercase().ends_with(".webp") {
+        "webp"
+    } else {
+        "png"
+    };
+    let dst = dir.join(format!("{safe_id}.{ext}"));
+    if dst.is_file() && fs::metadata(&dst).map(|m| m.len() > 256).unwrap_or(false) {
+        return Some(dst);
+    }
+    let tmp = dir.join(format!("{safe_id}.part"));
+    match winhttp_download_to_file(trimmed, &tmp, |_| {}) {
+        Ok(_) => {
+            let _ = fs::remove_file(&dst);
+            if fs::rename(&tmp, &dst).is_ok() {
+                Some(dst)
+            } else {
+                let _ = fs::remove_file(&tmp);
+                None
+            }
+        }
+        Err(_) => {
+            let _ = fs::remove_file(&tmp);
+            None
+        }
+    }
+}
+
+pub fn cached_thumb_path(id: &str) -> Option<PathBuf> {
+    let dir = discover_cache_dir().join("thumbs");
+    let safe_id: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    for ext in ["png", "jpg", "webp"] {
+        let p = dir.join(format!("{safe_id}.{ext}"));
+        if p.is_file() && fs::metadata(&p).map(|m| m.len() > 256).unwrap_or(false) {
+            return Some(p);
+        }
+    }
+    None
 }
 
 fn fetch_url_with_etag(url: &str, cache_dir: &Path, key: &str) -> Result<String, String> {

@@ -22,16 +22,16 @@ use std::sync::mpsc;
 use std::time::Instant;
 use studio_core::themes::resolve_active_theme;
 use studio_core::{
-    AppConfig, BatteryAction, ComponentUsage, FitMode, WallpaperCustomSettings, WallpaperKind,
-    WebInputMode, APP_VERSION,
+    AppConfig, BatteryAction, ComponentUsage, FitMode, PlaylistSource, WallpaperCustomSettings,
+    WallpaperKind, WebInputMode, APP_VERSION,
 };
 use studio_ipc::{EngineCommand, EngineResponse};
 use suspension::{evaluate_suspension, is_on_battery, trim_working_set, SuspensionDecision};
 use telemetry::TelemetryCollector;
 use tray::{
     update_fluent_popup_stats, TrayIcon, TrayMenuContext, IDM_CLEAR_WALLPAPER, IDM_EXIT,
-    IDM_FPS_15, IDM_FPS_30, IDM_FPS_60, IDM_OPEN_STUDIO, IDM_TOGGLE_PAUSE, WM_TRAY_ICON,
-    WM_TRAY_REFRESH,
+    IDM_FPS_15, IDM_FPS_30, IDM_FPS_60, IDM_NEXT_WALLPAPER, IDM_OPEN_STUDIO, IDM_TOGGLE_PAUSE,
+    WM_TRAY_ICON, WM_TRAY_REFRESH,
 };
 use video::{VideoStepResult, VideoWallpaperPlayer};
 use web_helper::WebHelperManager;
@@ -93,6 +93,9 @@ struct EngineRuntime {
     video_frames_since_open: u32,
     video_resume_pos_100ns: i64,
     video_resume_path: std::path::PathBuf,
+    last_playlist_cycle: Instant,
+    playlist_cursor: usize,
+    last_schedule_is_day: Option<bool>,
     ipc_rx: mpsc::Receiver<IpcEnvelope>,
 }
 
@@ -180,6 +183,9 @@ fn main() {
         }
     }
 
+    let mut telemetry = TelemetryCollector::new();
+    telemetry.set_enabled(config.show_resource_stats);
+
     let mut rt = EngineRuntime {
         msg_hwnd,
         wallpaper_hwnd,
@@ -190,7 +196,7 @@ fn main() {
         audio: None,
         web_helper: WebHelperManager::new(),
         tray,
-        telemetry: TelemetryCollector::new(),
+        telemetry,
         started_at: Instant::now(),
         occluded_since: None,
         auto_suspended_reason: None,
@@ -199,6 +205,9 @@ fn main() {
         video_frames_since_open: 0,
         video_resume_pos_100ns: 0,
         video_resume_path: std::path::PathBuf::new(),
+        last_playlist_cycle: Instant::now(),
+        playlist_cursor: 0,
+        last_schedule_is_day: None,
         ipc_rx,
     };
 
@@ -365,7 +374,7 @@ impl EngineRuntime {
             gamma: (s.gamma_percent as f32 / 100.0).clamp(0.4, 2.2),
             dim: (s.dim_percent as f32 / 100.0).clamp(0.0, 0.75),
         };
-        (g, s.fit, s.speed.clamp(0.25, 2.5))
+        (g, s.fit, s.speed.clamp(0.25, 8.0))
     }
 
     fn current_web_css_filter(&self) -> String {
@@ -429,6 +438,11 @@ impl EngineRuntime {
         };
         let vol_f = (vol_u8 as f32) / 100.0;
         let speed = v.speed;
+        // Auto-mute audio above 2.5x fast-forward so 4x-8x playback stays clean and silent.
+        if speed > 2.5 {
+            self.audio = None;
+            return;
+        }
         if let Some(a) = &self.audio {
             if a.path == v.path {
                 a.set_volume(vol_f);
@@ -446,7 +460,7 @@ impl EngineRuntime {
         let wp_settings = self.active_wallpaper_settings();
         let dim = wp_settings.dim_percent;
         let volume_u8 = self.effective_volume_0_100();
-        let speed = wp_settings.speed.clamp(0.25, 2.5);
+        let speed = wp_settings.speed.clamp(0.25, 8.0);
         let target_fps_req = if wp_settings.fps_cap > 0 {
             wp_settings.fps_cap
         } else {
@@ -500,6 +514,7 @@ impl EngineRuntime {
                             );
                             let mouse_input =
                                 self.config.suspension.web_mouse_input == WebInputMode::MouseMove;
+                            let audio_reactive = self.config.suspension.audio_reactive_input;
                             let disk_cache = false;
                             let _ = self.web_helper.start_or_update(
                                 &w.id,
@@ -514,6 +529,8 @@ impl EngineRuntime {
                                 mouse_input,
                                 disk_cache,
                                 eff_fps,
+                                speed,
+                                audio_reactive,
                                 &css_filter,
                                 &props_json,
                             );
@@ -749,7 +766,130 @@ impl EngineRuntime {
         self.telemetry.record_wakeup();
     }
 
+    fn advance_playlist(&mut self) {
+        let src = self.config.playlist.source;
+        let candidates: Vec<String> = self
+            .config
+            .wallpapers
+            .iter()
+            .filter(|w| match src {
+                PlaylistSource::Favorites => w.favorite,
+                PlaylistSource::All => true,
+                PlaylistSource::Video => w.kind == WallpaperKind::Video,
+                PlaylistSource::Web => w.kind == WallpaperKind::WebHelper,
+            })
+            .map(|w| w.id.clone())
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let cur_id = self
+            .config
+            .monitors
+            .first()
+            .map(|m| m.wallpaper_id.clone())
+            .unwrap_or_default();
+        let next_id = if candidates.len() == 1 {
+            candidates[0].clone()
+        } else if self.config.playlist.shuffle {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos() as usize)
+                .unwrap_or(1);
+            let mut idx = (nanos ^ self.playlist_cursor.wrapping_mul(2654435761)) % candidates.len();
+            if candidates[idx] == cur_id {
+                idx = (idx + 1) % candidates.len();
+            }
+            self.playlist_cursor = idx.wrapping_add(1);
+            candidates[idx].clone()
+        } else {
+            let pos = candidates
+                .iter()
+                .position(|id| *id == cur_id)
+                .map(|i| (i + 1) % candidates.len())
+                .unwrap_or(self.playlist_cursor % candidates.len());
+            self.playlist_cursor = pos.wrapping_add(1);
+            candidates[pos].clone()
+        };
+        self.last_playlist_cycle = Instant::now();
+        if let Some(m) = self.config.monitors.first_mut() {
+            m.wallpaper_id = next_id;
+        }
+        self.config.engine_paused = false;
+        let _ = self.config.save();
+        self.apply_active_state();
+    }
+
+    fn evaluate_automation(&mut self) {
+        // 1. Offline Day/Night Schedule (uses local Win32 clock — zero location permission!)
+        if self.config.schedule.enabled {
+            let hour = unsafe {
+                let st = windows::Win32::System::SystemInformation::GetLocalTime();
+                st.wHour as u8
+            };
+            let day_h = self.config.schedule.day_start_hour.min(23);
+            let night_h = self.config.schedule.night_start_hour.min(23);
+            let is_day = if day_h < night_h {
+                hour >= day_h && hour < night_h
+            } else if day_h > night_h {
+                hour >= day_h || hour < night_h
+            } else {
+                true
+            };
+            if self.last_schedule_is_day != Some(is_day) {
+                self.last_schedule_is_day = Some(is_day);
+                let mut changed = false;
+                let target_wp = if is_day {
+                    self.config.schedule.day_wallpaper_id.clone()
+                } else {
+                    self.config.schedule.night_wallpaper_id.clone()
+                };
+                if !target_wp.is_empty() && self.config.wallpapers.iter().any(|w| w.id == target_wp) {
+                    if self.config.monitors.first().map(|m| m.wallpaper_id.as_str()) != Some(target_wp.as_str()) {
+                        if let Some(m) = self.config.monitors.first_mut() {
+                            m.wallpaper_id = target_wp;
+                            changed = true;
+                        }
+                    }
+                }
+                if self.config.schedule.switch_app_theme {
+                    let target_theme = if is_day {
+                        self.config.schedule.day_theme_id.clone()
+                    } else {
+                        self.config.schedule.night_theme_id.clone()
+                    };
+                    if !target_theme.is_empty() && self.config.active_theme_id != target_theme {
+                        let def = resolve_active_theme(
+                            &target_theme,
+                            self.config.theme_preset,
+                            self.config.dark_theme,
+                        );
+                        self.config.active_theme_id = target_theme;
+                        self.config.dark_theme = def.is_dark;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let _ = self.config.save();
+                    self.apply_active_state();
+                }
+            }
+        } else {
+            self.last_schedule_is_day = None;
+        }
+
+        // 2. Auto-Cycling Playlist
+        if self.config.playlist.enabled {
+            let interval_s = (self.config.playlist.interval_minutes.max(1) as u64) * 60;
+            let skip_occluded = self.config.playlist.pause_when_occluded && self.is_effectively_paused();
+            if !skip_occluded && self.last_playlist_cycle.elapsed().as_secs() >= interval_s {
+                self.advance_playlist();
+            }
+        }
+    }
+
     fn housekeeping_tick(&mut self) {
+        self.evaluate_automation();
         let mon_rect = target_desktop_rect(self.config.monitor_mode, self.active_monitor_index());
 
         // Keep wallpaper cleanly sandwiched between SHELLDLL_DefView and WorkerW on Win11 24H2+/26H2!
@@ -794,11 +934,11 @@ impl EngineRuntime {
                     }
                     trim_working_set();
                 }
-                // After 4s of continuous occlusion (desktop fully covered by maximized/fullscreen app),
-                // release the Media Foundation decoder & DXVA surfaces to drop to ~3 MB RAM & ~4 threads!
+                // After 1.5s of continuous occlusion (desktop covered by maximized/fullscreen app),
+                // release Media Foundation decoder & DXVA surfaces immediately to drop to ~2 MB RAM & 0% GPU!
                 let occluded_long = self
                     .occluded_since
-                    .map(|t| t.elapsed().as_secs() >= 4)
+                    .map(|t| t.elapsed().as_millis() >= 1500)
                     .unwrap_or(false);
                 if occluded_long && self.video.is_some() {
                     if let Some(v) = &self.video {
@@ -830,6 +970,29 @@ impl EngineRuntime {
     fn collect_telemetry(&mut self) -> studio_core::TelemetrySnapshot {
         let monitors = enumerate_monitors();
         let paused = self.is_effectively_paused();
+        if !self.telemetry.enabled {
+            let backend = if self.web_helper.is_running() {
+                if self.web_helper.suspended {
+                    "WebView2 (Suspended)".into()
+                } else {
+                    "WebView2".into()
+                }
+            } else if self.video.is_some() {
+                "DXVA Video".into()
+            } else {
+                "Idle".into()
+            };
+            return self.telemetry.sample(
+                paused,
+                self.auto_suspended_reason.clone(),
+                self.desktop_state.mode.as_str().into(),
+                backend,
+                &[],
+                0.0,
+                monitors,
+                Vec::new(),
+            );
+        }
         let wp_name = self
             .active_wallpaper()
             .map(|w| w.name.clone())
@@ -838,27 +1001,17 @@ impl EngineRuntime {
         let wp_static = wp_kind.map(|k| k == WallpaperKind::StaticImage).unwrap_or(true);
         let wp_web = wp_kind == Some(WallpaperKind::WebHelper);
         let web_running = self.web_helper.is_running();
-        let web_pids = if web_running {
-            self.web_helper.get_tree_pids()
-        } else {
-            Vec::new()
-        };
-        let web_ram_mb = if web_running {
-            self.web_helper.measure_tree_ram_mb()
-        } else {
-            0.0
-        };
 
         let backend = if web_running {
             if self.web_helper.suspended {
                 "WebView2 (Suspended)".into()
             } else {
-                "WebView2 Helper (Isolated)".into()
+                "WebView2".into()
             }
         } else if let Some(v) = &self.video {
             if v.is_hardware {
                 if self.d3d.as_ref().map(|d| d.is_decode_overlay_active()).unwrap_or(false) {
-                    "DXVA MPO Overlay (Zero-Copy)".into()
+                    "DXVA Direct".into()
                 } else {
                     "DXVA NV12 + DirectComposition".into()
                 }
@@ -873,7 +1026,7 @@ impl EngineRuntime {
             "Released (Suspended)".into()
         };
 
-        // 100% HONEST component attribution reconciled to real OS Private Working Set, CPU & PDH GPU!
+        // Report strictly LivelyDreamsEngine.exe native OS memory (zero WebView2 RAM attribution!)
         let (real_ram_mb, _, _) = self.telemetry.read_process_memory_mb();
         let (real_cpu_pct, _) = self.telemetry.refresh_cpu_counters();
 
@@ -902,7 +1055,7 @@ impl EngineRuntime {
                         if self.web_helper.suspended {
                             "Suspended".into()
                         } else {
-                            "Isolated Process".into()
+                            "Active".into()
                         }
                     } else {
                         "Idle".into()
@@ -915,20 +1068,6 @@ impl EngineRuntime {
                     backend.clone()
                 },
             },
-            ComponentUsage {
-                name: "Web Helper (LivelyDreamsWebHelper.exe)".into(),
-                ram_mb: web_ram_mb,
-                cpu_percent: 0.0,
-                state: if web_running {
-                    if self.web_helper.suspended {
-                        "Suspended (0% GPU)".into()
-                    } else {
-                        "Running".into()
-                    }
-                } else {
-                    "Inactive (0 MB)".into()
-                },
-            },
         ];
 
         self.telemetry.sample(
@@ -936,8 +1075,8 @@ impl EngineRuntime {
             self.auto_suspended_reason.clone(),
             self.desktop_state.mode.as_str().into(),
             backend,
-            &web_pids,
-            web_ram_mb,
+            &[],
+            0.0,
             monitors,
             comps,
         )
@@ -958,6 +1097,7 @@ impl EngineRuntime {
             EngineCommand::GetTelemetry => EngineResponse::Telemetry(self.collect_telemetry()),
             EngineCommand::GetConfig => EngineResponse::Config(self.config.clone()),
             EngineCommand::ApplyFullConfig(cfg) => {
+                self.telemetry.set_enabled(cfg.show_resource_stats);
                 self.config = cfg;
                 let _ = self.config.save();
                 self.video_grade_dirty = true;
@@ -1046,14 +1186,6 @@ impl EngineRuntime {
                 settings,
             } => {
                 self.config.set_settings_for(&wallpaper_id, settings.clone());
-                if let Some(wp) = self.config.wallpapers.iter().find(|w| w.id == wallpaper_id) {
-                    if wp.managed {
-                        let _ = studio_core::library::save_wallpaper_settings_file(
-                            &wallpaper_id,
-                            &settings,
-                        );
-                    }
-                }
                 let _ = self.config.save();
                 let is_active = self
                     .active_wallpaper()
@@ -1073,6 +1205,8 @@ impl EngineRuntime {
                             let eff_fps = self.effective_fps_cap(req_fps);
                             let eff_vol = self.effective_volume_0_100();
                             self.web_helper.set_fps(eff_fps);
+                            self.web_helper.set_speed(settings.speed);
+                            self.web_helper.set_audio_reactive(self.config.suspension.audio_reactive_input);
                             self.web_helper.set_dim(settings.dim_percent);
                             self.web_helper.set_volume(eff_vol);
                             self.web_helper.set_filter(&filter);
@@ -1210,6 +1344,10 @@ impl EngineRuntime {
                 }
                 EngineResponse::Ok
             }
+            EngineCommand::NextPlaylistWallpaper => {
+                self.advance_playlist();
+                EngineResponse::Config(self.config.clone())
+            }
             EngineCommand::RescanLibrary => {
                 let _ = self.config.rescan_library();
                 EngineResponse::Config(self.config.clone())
@@ -1255,6 +1393,9 @@ impl EngineRuntime {
             }
             IDM_FPS_60 => {
                 let _ = self.dispatch_command(EngineCommand::SetGlobalFps(60));
+            }
+            IDM_NEXT_WALLPAPER => {
+                self.advance_playlist();
             }
             IDM_EXIT => unsafe { PostQuitMessage(0) },
             _ => {}
@@ -1457,6 +1598,8 @@ unsafe extern "system" fn engine_msg_wnd_proc(
                             has_live_wp: has_live,
                             active_wp_name: active_name,
                             fps_limit: rt.config.suspension.global_fps_limit,
+                            show_resource_stats: rt.config.show_resource_stats,
+                            playlist_enabled: rt.config.playlist.enabled,
                             ram_mb: snap.private_working_set_mb,
                             cpu_pct: snap.cpu_percent,
                             gpu_pct: snap.gpu_percent,

@@ -306,13 +306,12 @@ pub fn scan_wallpaper_folders(extra_folders: &[String]) -> Vec<WallpaperEntry> {
             let mut items: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
             items.sort();
             for path in items {
-                if let Some(wp) = classify_managed_package(&path).or_else(|| {
-                    if path.is_dir() {
-                        classify_directory(&path, true)
-                    } else {
-                        classify_file(&path, true)
-                    }
-                }) {
+                let found = if path.is_dir() {
+                    scan_directory_entries(&path, true)
+                } else {
+                    classify_file(&path, true).into_iter().collect()
+                };
+                for wp in found {
                     if seen_ids.insert(wp.id.clone()) {
                         entries.push(wp);
                     }
@@ -335,12 +334,12 @@ pub fn scan_wallpaper_folders(extra_folders: &[String]) -> Vec<WallpaperEntry> {
         items.sort();
 
         for path in items {
-            let entry = if path.is_dir() {
-                classify_managed_package(&path).or_else(|| classify_directory(&path, false))
+            let found = if path.is_dir() {
+                scan_directory_entries(&path, false)
             } else {
-                classify_file(&path, false)
+                classify_file(&path, false).into_iter().collect()
             };
-            if let Some(wp) = entry {
+            for wp in found {
                 if seen_ids.insert(wp.id.clone()) {
                     entries.push(wp);
                 }
@@ -698,8 +697,184 @@ fn clean_title(s: &str) -> String {
         .to_string()
 }
 
+/// Scans a single directory entry into 0, 1, or many wallpapers (supports managed packages,
+/// Lively/Wallpaper Engine video or web folders, single-video folders, and multi-video folders).
+pub fn scan_directory_entries(dir: &Path, managed: bool) -> Vec<WallpaperEntry> {
+    if let Some(wp) = classify_managed_package(dir) {
+        return vec![wp];
+    }
+    if let Some(wp) = classify_directory(dir, managed) {
+        return vec![wp];
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut videos: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| VIDEO_EXTS.contains(&s.to_ascii_lowercase().as_str()))
+                    .unwrap_or(false)
+        })
+        .collect();
+    videos.sort();
+    if videos.is_empty() {
+        return Vec::new();
+    }
+    if videos.len() == 1 {
+        if let Some(mut wp) = classify_file(&videos[0], managed) {
+            if let Some(stem) = dir.file_name().and_then(|s| s.to_str()) {
+                let title = humanize_title(stem);
+                if !title.is_empty() {
+                    wp.name = title;
+                }
+            }
+            if dir.join("thumb.png").is_file() {
+                wp.thumb_file = Some("thumb.png".into());
+            }
+            if dir.join("preview.gif").is_file() {
+                wp.preview_file = Some("preview.gif".into());
+            }
+            return vec![wp];
+        }
+    }
+    videos
+        .iter()
+        .filter_map(|v| classify_file(v, managed))
+        .collect()
+}
+
+/// Detects whether a web wallpaper actually produces audio output (`<audio>`, WebAudio synth,
+/// unmuted `<video>`, or embedded audio assets). Audio *input* visualizers (`livelyAudioListener`)
+/// do NOT count as audio output, so silent visualizers won't show a noisy "Mute Audio" toggle.
+pub fn detect_web_has_audio(path: &Path) -> bool {
+    const AUDIO_EXTS: &[&str] = &["mp3", "wav", "ogg", "flac", "m4a"];
+    let check_file = |p: &Path| -> bool {
+        let fname = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if is_vendor_script_name(&fname) {
+            return false;
+        }
+        if let Ok(meta) = fs::metadata(p) {
+            if meta.len() > 600_000 {
+                return false;
+            }
+        }
+        let Ok(txt) = fs::read_to_string(p) else {
+            return false;
+        };
+        let low = txt.to_ascii_lowercase();
+        if low.contains("<audio")
+            || low.contains("new audio(")
+            || low.contains("audiocontext")
+            || low.contains("createoscillator")
+            || low.contains(".mp3")
+            || low.contains(".ogg")
+            || low.contains(".wav")
+            || low.contains(".flac")
+            || low.contains(".m4a")
+        {
+            return true;
+        }
+        if let Some(mut idx) = low.find("<video") {
+            let mut rest = &low[idx..];
+            while let Some(end) = rest.find('>') {
+                let tag = &rest[..end];
+                if !tag.contains("muted") {
+                    return true;
+                }
+                rest = &rest[end + 1..];
+                if let Some(next) = rest.find("<video") {
+                    idx += end + 1 + next;
+                    rest = &rest[next..];
+                    let _ = idx;
+                } else {
+                    break;
+                }
+            }
+        }
+        false
+    };
+
+    if path.is_file() {
+        return check_file(path);
+    }
+    if !path.is_dir() {
+        return false;
+    }
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let dn = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if dn != "threejs" && dn != "lively_theme" {
+                    stack.push(p);
+                }
+                continue;
+            }
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if AUDIO_EXTS.contains(&ext.as_str()) {
+                return true;
+            }
+            if matches!(ext.as_str(), "html" | "htm" | "js") && check_file(&p) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn classify_directory(dir: &Path, managed: bool) -> Option<WallpaperEntry> {
     let info = read_lively_info_dir(dir);
+    // Respect video payloads declared in LivelyInfo.json / project.json!
+    if let Some(ref fname) = info.as_ref().and_then(|i| i.file_name.as_deref()).map(|f| f.trim().trim_start_matches('/')) {
+        let target = dir.join(fname);
+        if target.is_file() {
+            let ext = target
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if VIDEO_EXTS.contains(&ext.as_str()) {
+                let mut wp = classify_file(&target, managed)?;
+                if let Some(title) = info
+                    .as_ref()
+                    .and_then(|i| i.title.as_deref())
+                    .map(clean_title)
+                    .filter(|t| !t.is_empty())
+                {
+                    wp.name = title;
+                }
+                wp.thumb_file = info
+                    .as_ref()
+                    .and_then(|i| i.thumbnail.clone())
+                    .filter(|f| !f.is_empty() && dir.join(f).is_file());
+                wp.preview_file = info
+                    .as_ref()
+                    .and_then(|i| i.preview.clone())
+                    .filter(|f| !f.is_empty() && dir.join(f).is_file());
+                return Some(wp);
+            }
+        }
+    }
     let entry_file = info
         .as_ref()
         .and_then(|i| i.file_name.as_deref())
@@ -2343,6 +2518,46 @@ mod tests {
         } else {
             std::env::remove_var("LIVELYDREAMS_HOME");
         }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scans_single_and_multi_video_folders_and_detects_web_audio() {
+        let tmp = std::env::temp_dir().join("ld_core_multi_vid_test");
+        let _ = fs::remove_dir_all(&tmp);
+        let single_dir = tmp.join("Cool Ocean Clip");
+        let multi_dir = tmp.join("My Videos");
+        let web_silent = tmp.join("Silent Viz");
+        let web_loud = tmp.join("Loud Web");
+        fs::create_dir_all(&single_dir).unwrap();
+        fs::create_dir_all(&multi_dir).unwrap();
+        fs::create_dir_all(&web_silent).unwrap();
+        fs::create_dir_all(&web_loud).unwrap();
+
+        fs::write(single_dir.join("clip.mp4"), b"00").unwrap();
+        fs::write(single_dir.join("thumb.png"), b"00").unwrap();
+        let single = scan_directory_entries(&single_dir, true);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].kind, WallpaperKind::Video);
+        assert_eq!(single[0].name, "Cool Ocean Clip");
+        assert_eq!(single[0].thumb_file.as_deref(), Some("thumb.png"));
+
+        fs::write(multi_dir.join("alpha.mp4"), b"00").unwrap();
+        fs::write(multi_dir.join("beta.webm"), b"00").unwrap();
+        let multi = scan_directory_entries(&multi_dir, false);
+        assert_eq!(multi.len(), 2);
+        assert!(multi.iter().all(|w| w.kind == WallpaperKind::Video));
+
+        fs::write(
+            web_silent.join("index.html"),
+            "<script>window.livelyAudioListener=function(a){};</script>",
+        )
+        .unwrap();
+        assert!(!detect_web_has_audio(&web_silent));
+
+        fs::write(web_loud.join("index.html"), "<audio src='bgm.mp3'></audio>").unwrap();
+        assert!(detect_web_has_audio(&web_loud));
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }
