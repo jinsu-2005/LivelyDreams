@@ -6,9 +6,24 @@
   <title>LivelyDreams — Ultra-Lightweight Live Wallpapers for Windows</title>
   <meta name="description" content="Open-source Rust live wallpaper engine for Windows 10 and 11. Zero-copy DXVA video, interactive WebGL scenes, and instant auto-pause." />
   <meta name="theme-color" content="#0D0F12" />
+  <link rel="canonical" href="https://jinsu-2005.github.io/LivelyDreams/" />
   <link rel="icon" href="favicon.ico" />
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
   <link rel="stylesheet" href="styles.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "LivelyDreams - Live Wallpapers",
+    "operatingSystem": "Windows 10, Windows 11",
+    "applicationCategory": "PersonalizationApplication",
+    "softwareVersion": "1.0.1",
+    "url": "https://jinsu-2005.github.io/LivelyDreams/",
+    "downloadUrl": "https://apps.microsoft.com/detail/9NJH2DT493S4",
+    "author": { "@type": "Person", "name": "Jinsu J", "url": "https://github.com/jinsu-2005" },
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+  }
+  </script>
 </head>
 <body>
   <header class="nav-wrap">
@@ -57,7 +72,11 @@
           <h1>Live wallpapers.<br />Zero bloat.</h1>
           <p class="hero-sub">Native DXVA video, interactive WebGL scenes, and automatic 0% GPU pause in pure Rust.</p>
           <div class="hero-cta">
-            <a class="btn btn-primary" href="#download">
+            <a class="btn btn-primary" href="https://apps.microsoft.com/detail/9NJH2DT493S4" target="_blank" rel="noopener">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 3h8.5v8.5H3V3zm9.5 0H21v8.5h-8.5V3zM3 12.5h8.5V21H3v-8.5zm9.5 0H21V21h-8.5v-8.5z"/></svg>
+              Microsoft Store
+            </a>
+            <a class="btn btn-ghost" href="#download">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               Download v1.0.1
             </a>
@@ -218,9 +237,18 @@
         <div class="download-grid">
           <div class="dl-card dl-primary">
             <span class="dl-tag">Recommended</span>
+            <h3>Microsoft Store</h3>
+            <p>Official Microsoft Store release with automatic updates and clean install &amp; uninstall.</p>
+            <a class="btn btn-primary" href="https://apps.microsoft.com/detail/9NJH2DT493S4" target="_blank" rel="noopener">
+              Get from Microsoft Store
+            </a>
+          </div>
+
+          <div class="dl-card">
+            <span class="dl-tag">Standalone Setup</span>
             <h3>Windows Installer</h3>
             <p>Guided setup with Start Menu shortcut and automatic Windows startup.</p>
-            <a class="btn btn-primary" href="https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Setup.exe">
+            <a class="btn btn-ghost" href="https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Setup.exe">
               Download Setup.exe
             </a>
           </div>
@@ -231,15 +259,6 @@
             <p>Unzip anywhere and run. Includes native Setup and all 5 starter scenes.</p>
             <a class="btn btn-ghost" href="https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Portable.zip">
               Download Portable.zip
-            </a>
-          </div>
-
-          <div class="dl-card">
-            <span class="dl-tag">Store Package</span>
-            <h3>Microsoft Store / MSIX</h3>
-            <p>MSIX bundle ready for Microsoft Store submission and clean sideloading.</p>
-            <a class="btn btn-ghost" href="https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.1" target="_blank" rel="noopener">
-              Release &amp; MSIX
             </a>
           </div>
         </div>
@@ -256,6 +275,7 @@
         <span>GNU GPL v3.0</span>
       </div>
       <div class="footer-links">
+        <a href="https://apps.microsoft.com/detail/9NJH2DT493S4" target="_blank" rel="noopener">Microsoft Store</a>
         <a href="privacy.html">Privacy</a>
         <a href="terms.html">Terms</a>
         <a href="support.html">Support</a>

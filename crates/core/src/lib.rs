@@ -27,8 +27,8 @@ pub const GALLERY_REPO_URL: &str = "https://github.com/jinsu-2005/LivelyDreams-G
 pub const GALLERY_SUBMIT_URL: &str = "https://github.com/jinsu-2005/LivelyDreams-Gallery/issues/new/choose";
 pub const GALLERY_CATALOG_URL: &str = "https://jinsu-2005.github.io/LivelyDreams-Gallery/catalog.json";
 pub const GALLERY_THEMES_URL: &str = "https://jinsu-2005.github.io/LivelyDreams-Gallery/themes.json";
-/// Replace with your reserved Microsoft Partner Center Store Product ID before Store submission.
-pub const STORE_PRODUCT_ID: &str = "LIVELYDREAMS_STORE_ID";
+/// Reserved Microsoft Partner Center Store Product ID for LivelyDreams.
+pub const STORE_PRODUCT_ID: &str = "9NJH2DT493S4";
 
 /// Returns `true` when running inside a packaged MSIX / Microsoft Store container.
 #[cfg(windows)]

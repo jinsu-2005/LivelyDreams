@@ -13,8 +13,8 @@
     reserved Partner Center identity before uploading to the Microsoft Store.
   -->
   <Identity
-    Name="Jinsu.LivelyDreams"
-    Publisher="CN=LivelyDreams"
+    Name="JinsuJ.LivelyDreams"
+    Publisher="CN=7406CA0C-9D5B-498D-A77A-32643757388D"
     Version="1.0.1.0"
     ProcessorArchitecture="x64" />
 

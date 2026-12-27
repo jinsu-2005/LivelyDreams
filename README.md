@@ -4,10 +4,21 @@
   <p><strong>Ultra-lightweight open-source live wallpaper engine for Windows 10 &amp; 11.</strong></p>
 
   <p>
-    <a href="https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/release-v1.0.1-34D399?style=flat-square" alt="v1.0.1" /></a>
+    <a href="https://apps.microsoft.com/detail/9NJH2DT493S4"><img src="https://img.shields.io/badge/Microsoft%20Store-Available%20Now-0078d4?style=flat-square&logo=microsoftstore&logoColor=white" alt="Get from Microsoft Store" /></a>
+    <a href="https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/release-v1.0.1-34D399?style=flat-square&logo=github" alt="v1.0.1" /></a>
+    <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 10 / 11 x64" />
+    <img src="https://img.shields.io/badge/built%20with-Rust-f97316?style=flat-square&logo=rust&logoColor=white" alt="Built with Rust" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0" /></a>
-    <a href="https://jinsu-2005.github.io/LivelyDreams/"><img src="https://img.shields.io/badge/website-live-1C1C1C?style=flat-square" alt="Website" /></a>
-    <a href="https://jinsu-2005.github.io/LivelyDreams-Gallery/"><img src="https://img.shields.io/badge/discover-gallery-34D399?style=flat-square" alt="Discover Gallery" /></a>
+  </p>
+
+  <p>
+    <a href="https://apps.microsoft.com/detail/9NJH2DT493S4"><strong>Microsoft Store</strong></a>
+    &nbsp;&bull;&nbsp;
+    <a href="https://jinsu-2005.github.io/LivelyDreams/"><strong>Website</strong></a>
+    &nbsp;&bull;&nbsp;
+    <a href="https://jinsu-2005.github.io/LivelyDreams-Gallery/"><strong>Discover Gallery</strong></a>
+    &nbsp;&bull;&nbsp;
+    <a href="https://github.com/jinsu-2005/LivelyDreams/releases/latest"><strong>Releases</strong></a>
   </p>
 
   <img src="docs/media/readme-demo.gif" alt="LivelyDreams live Windows 11 desktop demo" width="820" />
@@ -44,9 +55,10 @@
 
 ## Download (`v1.0.1`)
 
-- **Windows Installer (Recommended):** [LivelyDreams-1.0.1-Windows-x64-Setup.exe](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Setup.exe)
+- **Microsoft Store (Recommended):** [**Get LivelyDreams on Microsoft Store**](https://apps.microsoft.com/detail/9NJH2DT493S4) — Automatic updates, clean install & uninstall (`Store ID: 9NJH2DT493S4`)
+- **Windows Installer:** [LivelyDreams-1.0.1-Windows-x64-Setup.exe](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Setup.exe)
 - **Portable ZIP:** [LivelyDreams-1.0.1-Windows-x64-Portable.zip](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Portable.zip)
-- **Microsoft Store / MSIX:** [v1.0.1 Release Assets](https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.1) · Store manifest in [`packaging/msix/`](packaging/msix/) · Store submission pack in [`media/ms-store/`](media/ms-store/)
+- **Standalone MSIX & Checksums:** [v1.0.1 Release Assets](https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.1) · Store manifest in [`packaging/msix/`](packaging/msix/) · Store media pack in [`media/ms-store/`](media/ms-store/)
 
 ---
 
@@ -71,6 +83,7 @@ cargo build --workspace --release
 
 ## Links & Legal
 
+- **Microsoft Store:** [apps.microsoft.com/detail/9NJH2DT493S4](https://apps.microsoft.com/detail/9NJH2DT493S4)
 - **Website:** [jinsu-2005.github.io/LivelyDreams](https://jinsu-2005.github.io/LivelyDreams/)
 - **Privacy · Terms · Support:** [Privacy Policy](https://jinsu-2005.github.io/LivelyDreams/privacy.html) · [Terms of Use](https://jinsu-2005.github.io/LivelyDreams/terms.html) · [Support & FAQ](https://jinsu-2005.github.io/LivelyDreams/support.html)
 - **Author:** [Jinsu J](https://github.com/jinsu-2005)

@@ -2,6 +2,8 @@
 
 This folder contains everything required to package **LivelyDreams** as a Windows 10/11 **MSIX** bundle for sideloading or **Microsoft Store** submission via Partner Center.
 
+> **Live Microsoft Store Listing:** [apps.microsoft.com/detail/9NJH2DT493S4](https://apps.microsoft.com/detail/9NJH2DT493S4) (`Package/Identity/Name: JinsuJ.LivelyDreams` · `Store ID: 9NJH2DT493S4`)
+
 ## Contents
 - `AppxManifest.xml` — Full-trust Desktop Bridge (`runFullTrust`) MSIX manifest declaring `LivelyDreams.exe`, `LivelyDreamsEngine.exe` (`windows.startupTask`), file associations, and visual assets.
 - `Assets/` — All 56 Microsoft Store logo, tile, taskbar (`targetsize` + `altform-unplated` + `altform-lightunplated`), and splash screen PNGs across `scale-100`, `125`, `150`, `200`, and `400`.
