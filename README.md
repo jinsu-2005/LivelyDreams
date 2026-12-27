@@ -21,6 +21,12 @@
     <a href="https://github.com/jinsu-2005/LivelyDreams/releases/latest"><strong>Releases</strong></a>
   </p>
 
+  <p>
+    <a href="https://apps.microsoft.com/detail/9NJH2DT493S4">
+      <img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" width="190" />
+    </a>
+  </p>
+
   <img src="docs/media/readme-demo.gif" alt="LivelyDreams live Windows 11 desktop demo" width="820" />
 </div>
 
@@ -42,12 +48,16 @@
 
 <table>
   <tr>
-    <td><img src="docs/media/01-hero-desktop.jpg" alt="Live Interactive Desktop" /><br /><sub>Interactive WebGL Desktop (11.8 MB RAM · 0.0% GPU)</sub></td>
-    <td><img src="docs/media/02-video-dxva.jpg" alt="4K DXVA Video Library" /><br /><sub>4K Hardware DXVA Video Wallpapers</sub></td>
+    <td><img src="media/ms-store/pro-screenshots/01-hero-4k-live-wallpapers.png" alt="4K Live Wallpapers" /><br /><sub><strong>4K DXVA Video Library</strong> — Hardware-accelerated native Rust engine</sub></td>
+    <td><img src="media/ms-store/pro-screenshots/02-zero-gpu-smart-power.png" alt="6 MB RAM and 0% GPU Smart Auto-Pause" /><br /><sub><strong>6 MB RAM · 0% GPU Auto-Pause</strong> — Games, maximized apps &amp; 15 FPS battery cap</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/media/03-interactive-webgl.jpg" alt="Universal WebGL Wallpapers" /><br /><sub>Interactive WebGL Scenes &amp; Live Clocks</sub></td>
-    <td><img src="docs/media/04-discover-gallery.jpg" alt="Live Discover Gallery" /><br /><sub>Built-In Discover Gallery with Live Previews</sub></td>
+    <td><img src="media/ms-store/pro-screenshots/03-silent-tray-zero-studio-ram.png" alt="Fluent System Tray Menu" /><br /><sub><strong>Close Studio to 0 MB UI RAM</strong> — Direct2D Fluent tray with live stats &amp; FPS switch</sub></td>
+    <td><img src="media/ms-store/pro-screenshots/04-discover-live-gallery.png" alt="Built-In Discover Gallery" /><br /><sub><strong>Built-In Discover Gallery</strong> — Live previews, app themes &amp; external sources</sub></td>
+  </tr>
+  <tr>
+    <td><img src="media/ms-store/pro-screenshots/05-per-wallpaper-color-tuning.png" alt="Per-Wallpaper Color and 1080p Optimizer" /><br /><sub><strong>Real-Time Color &amp; 1080p Studio</strong> — Live color grading, 0.5x–8x speed &amp; 1080p optimizer</sub></td>
+    <td><img src="media/ms-store/pro-screenshots/07-fluent-themes-and-icons.png" alt="Custom Fluent Themes and 6 App Icons" /><br /><sub><strong>Windows 11 Fluent Themes</strong> — OLED Pitch Black, Clean Light, Synthwave Neon &amp; 6 app icons</sub></td>
   </tr>
 </table>
 
@@ -55,10 +65,18 @@
 
 ## Download (`v1.0.1`)
 
-- **Microsoft Store (Recommended):** [**Get LivelyDreams on Microsoft Store**](https://apps.microsoft.com/detail/9NJH2DT493S4) — Automatic updates, clean install & uninstall (`Store ID: 9NJH2DT493S4`)
-- **Windows Installer:** [LivelyDreams-1.0.1-Windows-x64-Setup.exe](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Setup.exe)
-- **Portable ZIP:** [LivelyDreams-1.0.1-Windows-x64-Portable.zip](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Portable.zip)
-- **Standalone MSIX & Checksums:** [v1.0.1 Release Assets](https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.1) · Store manifest in [`packaging/msix/`](packaging/msix/) · Store media pack in [`media/ms-store/`](media/ms-store/)
+<p>
+  <a href="https://apps.microsoft.com/detail/9NJH2DT493S4">
+    <img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" width="200" />
+  </a>
+</p>
+
+| Distribution | Package | Best For | Highlights |
+| :--- | :--- | :--- | :--- |
+| **Microsoft Store (Recommended)** | [**Get from Microsoft Store**](https://apps.microsoft.com/detail/9NJH2DT493S4) *(ID: `9NJH2DT493S4`)* | Everyday Windows 10 &amp; 11 users | Signed by Microsoft, automatic updates &amp; clean uninstall |
+| **Windows Installer** | [`LivelyDreams-1.0.1-Windows-x64-Setup.exe`](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Setup.exe) | Non-Store / LTSC / power users | Guided setup, Start Menu shortcut &amp; autostart |
+| **Portable ZIP** | [`LivelyDreams-1.0.1-Windows-x64-Portable.zip`](https://github.com/jinsu-2005/LivelyDreams/releases/download/v1.0.1/LivelyDreams-1.0.1-Windows-x64-Portable.zip) | Zero-install / USB / portable setups | Self-contained binaries + all 5 starter wallpapers |
+| **Standalone MSIX** | [v1.0.1 Release Assets &amp; `SHA256SUMS.txt`](https://github.com/jinsu-2005/LivelyDreams/releases/tag/v1.0.1) | Sideloading &amp; verification | Store manifest in [`packaging/msix/`](packaging/msix/) · Media pack in [`media/ms-store/`](media/ms-store/) |
 
 ---
 
